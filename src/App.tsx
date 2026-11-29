@@ -307,7 +307,12 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     void import(/* @vite-ignore */ browserUrl).catch(() => undefined);
   }, [data?.plugins]);
 
-  const navigate = useCallback((next: Page) => {
+  const navigate = useCallback((next: Page, options?: { bypassExitGuard?: boolean }) => {
+    /* 练习中通过侧栏离开时，和浏览器后退一样先弹退出确认；goHome 在用户确认后显式绕过。 */
+    if (!options?.bypassExitGuard && pageRef.current === "workspace" && sessionRef.current && !sessionRef.current.result && next !== "workspace") {
+      setExitPromptToken((value) => value + 1);
+      return;
+    }
     setPage(next);
     if (parseHash(window.location.hash) !== next) window.history.pushState(null, "", "#/" + next);
   }, []);
@@ -434,7 +439,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     setSession(undefined);
     setCoachOpen(false);
     setError("");
-    navigate(workspaceReturnPage === "workspace" ? "home" : workspaceReturnPage);
+    navigate(workspaceReturnPage === "workspace" ? "home" : workspaceReturnPage, { bypassExitGuard: true });
     void refresh().catch((reason) => setError(errorMessage(reason)));
   }, [activeAttemptKey, navigate, refresh, session?.result, workspaceReturnPage]);
 
