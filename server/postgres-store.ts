@@ -1,4 +1,4 @@
-import { initializeAccounts } from "./accounts-store.js";
+import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, type Query } from "./accounts-store.js";
 import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
 import { randomUUID } from "node:crypto";
 import type { Client } from "@neondatabase/serverless";
@@ -139,11 +139,17 @@ export class PostgresLearningStore implements LearningRepository {
     try {
       await this.client.query("SELECT pg_advisory_xact_lock(1295337001)");
       await this.client.query("CREATE TABLE IF NOT EXISTS ielts_schema_version (version INTEGER PRIMARY KEY)");
+      const query: Query = (sql, values) => this.rows(sql, values);
       const applied = await this.one("SELECT version FROM ielts_schema_version WHERE version=1");
       if (!applied) {
         await this.migrateLearningSchema();
-        await initializeAccounts(async (sql, values) => (await this.client.query(sql, values)).rows as Row[]);
+        await initializeAccounts(query);
         await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (1)");
+      }
+      if (!await this.one("SELECT version FROM ielts_schema_version WHERE version=2")) {
+        await migrateAccountEmails(query, "postgres");
+        await initializeAccountAvatars(query);
+        await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (2)");
       }
       await this.client.query("COMMIT");
     } catch (error) {
@@ -262,7 +268,10 @@ export class PostgresLearningStore implements LearningRepository {
   }
   async abandonAttempt(attemptId: string): Promise<void> {
     const result = await this.client.query("UPDATE drafts SET status='abandoned', updated_at=$1 WHERE user_id=$3 AND id=$2 AND status='in_progress'", [now(), attemptId, this.userId]);
-    if (result.rowCount !== 1) throw new StoreError("这份练习已结束或找不到记录。", 404);
+    if (result.rowCount === 1) return;
+    if (!await this.one("SELECT 1 FROM drafts WHERE user_id=$2 AND id=$1 AND status='abandoned'", [attemptId, this.userId])) {
+      throw new StoreError("这份练习已结束或找不到记录。", 404);
+    }
   }
   private dateAfter(days: number): string {
     const date = new Date(`${this.today()}T12:00:00+08:00`); date.setDate(date.getDate() + days); return date.toISOString().slice(0, 10);

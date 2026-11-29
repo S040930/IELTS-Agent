@@ -1,5 +1,6 @@
 import { authenticate } from "./auth.js";
-import type { Account } from "../src/shared/accounts.js";
+import { accountAvatarPath, type Account } from "../src/shared/accounts.js";
+import { handleAccountAvatar } from "./account-avatar.js";
 import type { AccountsStore } from "./accounts-store.js";
 import { voiceUsage } from "./services/model-usage.js";
 import { readJson, sendJson } from "./http-json.js";
@@ -323,6 +324,10 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       return;
     }
 
+    if (user && path === accountAvatarPath) {
+      await handleAccountAvatar(req, res, user.accounts, user.account.id, parsed.searchParams.get("v"));
+      return;
+    }
     if (user && path === "/api/usage" && method === "GET") {
       sendJson(res, 200, await user.accounts.usage(user.account.id));
       return;
@@ -530,6 +535,11 @@ export async function createApp(options: ServerOptions = {}): Promise<{
     if (attemptMatch) {
       const attemptId = attemptMatch[1]!;
       const operation = attemptMatch[2];
+      if (operation === "abandon" && method === "POST") {
+        await store.abandonAttempt(attemptId);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
       const [draft, completedAttempt] = await Promise.all([store.draft(attemptId), store.attempt(attemptId)]);
       if (method === "GET" && !operation) {
         const attempt = completedAttempt;
@@ -611,12 +621,6 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         const body = await readJson(req, 12_000);
         const reason = typeof body.reason === "string" ? body.reason : "浏览器页面中断";
         await store.markInterrupted(attemptId, reason);
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      if (operation === "abandon" && method === "POST") {
-        if (!draft) throw new HttpError("这份练习已结束或找不到记录。", 404);
-        await store.abandonAttempt(attemptId);
         sendJson(res, 200, { ok: true });
         return;
       }

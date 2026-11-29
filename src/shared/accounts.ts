@@ -1,8 +1,13 @@
 export interface Account {
   id: string;
-  /** Login identifier persisted for the account: email or a legacy username. */
+  /** The account's display name. Older email registrations used the email as their name. */
   username: string;
+  email?: string;
+  avatarVersion?: string;
 }
+
+export const accountAvatarPath = "/api/account/avatar";
+export const maxAvatarBytes = 96 * 1024;
 
 export interface AuthSession {
   account: Account | null;

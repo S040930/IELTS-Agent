@@ -72,6 +72,9 @@
   .cause-fields .button { grid-column: 2; justify-self: end; }
   /* 设置页两栏在上限处并成一栏 */
   .profile-form { grid-template-columns: 1fr; row-gap: 14px; padding: 18px 18px 20px; }
+  .account-profile { grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 18px; }
+  .profile-avatar { width: 60px; height: 60px; align-self: start; font-size: 23px; }
+  .profile-logout { grid-column: 2; justify-self: start; }
   .profile-form > * { grid-column: 1; }
   .profile-form > :first-child { grid-row: auto; }
   .mock-card { grid-template-columns: 46px minmax(0, 1fr); }

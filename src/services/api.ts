@@ -1,4 +1,4 @@
-import type { AuthSession, UsageSummary } from "../shared/accounts.js";
+import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
 import type { SpeakingRecord, SpeakingSummary } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
 import type { ActivityMode, AnswerDraft, AttemptResult, BootstrapData, CoachMessage, PublicActivity } from "../shared/domain.js";
@@ -100,8 +100,10 @@ export const api = {
   },
   authSession: () => request<AuthSession>("/api/auth/session"),
   login: (identifier: string, password: string) => request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ identifier, password }) }),
-  register: (email: string, password: string) => request<AuthSession>("/api/auth/register", { method: "POST", body: JSON.stringify({ email, password }) }),
+  register: (username: string, email: string, password: string) => request<AuthSession>("/api/auth/register", { method: "POST", body: JSON.stringify({ username, email, password }) }),
   logout: () => request<AuthSession>("/api/auth/logout", { method: "POST", body: "{}" }),
+  saveAvatar: (imageBase64: string) => request<{ avatarVersion: string }>(accountAvatarPath, { method: "PUT", body: JSON.stringify({ imageBase64 }) }),
+  removeAvatar: () => request<{ avatarVersion: null }>(accountAvatarPath, { method: "DELETE" }),
   usage: (signal?: AbortSignal) => request<UsageSummary>("/api/usage", { signal }),
   bootstrap: (signal?: AbortSignal) => bootstrapRequest("/api/bootstrap", { signal }),
   planProposalStatus: (signal?: AbortSignal) => request<{ proposal: BootstrapData["planProposal"] }>("/api/plan-proposals/status", { signal }, isProposalResponse),

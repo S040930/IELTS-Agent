@@ -1,17 +1,27 @@
 import assert from "node:assert/strict";
 import { scryptSync } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { AccountsStore, sqliteQuery } from "../server/accounts-store.js";
 import { createLocalApp } from "../server/local-app.js";
-import type { Account, UsageSummary } from "../src/shared/accounts.js";
+import { accountAvatarPath, type Account, type UsageSummary } from "../src/shared/accounts.js";
 
-test("local accounts isolate learning history and attribute text and voice usage once", async (t) => {
+test("local accounts isolate profiles, learning history and model usage", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "ielts-accounts-"));
+  const password = "a distinct test password";
+  const legacyAccount = { id: crypto.randomUUID(), username: "legacy-learner" };
+  const legacyEmailAccount = { id: crypto.randomUUID(), username: "legacy@example.test" };
+  const salt = "0".repeat(32);
+  const digest = scryptSync(password, salt, 64, { N: 32_768, maxmem: 64 * 1024 * 1024 }).toString("hex");
+  const database = new DatabaseSync(join(directory, "accounts.sqlite"));
+  try {
+    database.exec("CREATE TABLE ielts_accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL)");
+    const insert = database.prepare("INSERT INTO ielts_accounts (id, username, password_hash) VALUES (?, ?, ?)");
+    for (const account of [legacyAccount, legacyEmailAccount]) insert.run(account.id, account.username, salt + ":" + digest);
+  } finally { database.close(); }
   const originalEnv = { ...process.env };
   const offer = "v=0\r\nm=audio 9 RTP/AVP 0\r\n";
   Object.assign(process.env, {
@@ -68,9 +78,10 @@ test("local accounts isolate learning history and attribute text and voice usage
     });
   }
 
-  const password = "a distinct test password";
-  async function register(email: string): Promise<Browser> {
-    const result = await request("/api/auth/register", undefined, "POST", { email, password });
+  const submitRegistration = (credentials: { username?: string; email?: string }) =>
+    request("/api/auth/register", undefined, "POST", { ...credentials, password });
+  async function register(username: string, email: string): Promise<Browser> {
+    const result = await submitRegistration({ username, email });
     assert.equal(result.status, 201);
     const setCookie = result.headers.get("set-cookie")!;
     assert.match(setCookie, /HttpOnly; SameSite=Strict; Max-Age=604800/);
@@ -80,30 +91,58 @@ test("local accounts isolate learning history and attribute text and voice usage
   assert.equal((await request("/api/bootstrap", undefined, "GET", undefined, { cookie: "ielts_demo_session=legacy" })).status, 401);
   assert.equal((await request("/api/usage")).status, 401);
   assert.equal((await request("/api/auth/session")).body.account, null);
-  assert.equal((await request("/api/auth/register", undefined, "POST", { username: "former-format", password })).status, 400);
-  assert.equal((await request("/api/auth/register", undefined, "POST", { email: "learner@bad..test", password })).status, 400);
-  const a = await register("Learner-A+ielts@Example.Test");
-  const b = await register("learner-b@example.test");
-  assert.equal(a.account.username, "learner-a+ielts@example.test");
-  assert.equal((await request("/api/auth/register", undefined, "POST", { email: " LEARNER-A+IELTS@example.test ", password })).status, 409);
+  assert.equal((await submitRegistration({ email: "missing-username@example.test" })).status, 400);
+  assert.equal((await submitRegistration({ username: "missing-email" })).status, 400);
+  assert.equal((await submitRegistration({ username: "invalid@username", email: "learner@example.test" })).status, 400);
+  assert.equal((await submitRegistration({ username: "valid-username", email: "learner@bad..test" })).status, 400);
+  const a = await register("Learner-A", "Learner-A+ielts@Example.Test");
+  const b = await register("learner-b", "learner-b@example.test");
+  assert.equal(a.account.username, "learner-a");
+  assert.equal(a.account.email, "learner-a+ielts@example.test");
+  assert.equal((await submitRegistration({ username: " LEARNER-A ", email: "other@example.test" })).status, 409);
+  assert.equal((await submitRegistration({ username: "other-learner", email: " LEARNER-A+IELTS@example.test " })).status, 409);
+  assert.equal((await submitRegistration({ username: "other-learner", email: " LEGACY@example.test " })).status, 409);
   assert.equal((await request("/api/auth/login", undefined, "POST", { identifier: a.account.username, password: "wrong-password" })).status, 401);
-  const freshLogin = await request("/api/auth/login", undefined, "POST", { identifier: " LEARNER-A+IELTS@EXAMPLE.TEST ", password });
-  assert.equal(freshLogin.status, 200);
-  assert.deepEqual(freshLogin.body.account, a.account);
+  for (const identifier of [" LEARNER-A+IELTS@EXAMPLE.TEST ", " LEARNER-A "]) {
+    const freshLogin = await request("/api/auth/login", undefined, "POST", { identifier, password });
+    assert.equal(freshLogin.status, 200);
+    assert.deepEqual(freshLogin.body.account, a.account);
+  }
   assert.equal((await request("/api/bootstrap", b, "GET", undefined, { "x-ielts-account": a.account.id })).status, 401);
 
-  const legacyAccount = { id: crypto.randomUUID(), username: "legacy-learner" };
-  const salt = "0".repeat(32);
-  const digest = scryptSync(password, salt, 64, { N: 32_768, maxmem: 64 * 1024 * 1024 }).toString("hex");
-  const accountDb = new DatabaseSync(join(directory, "accounts.sqlite"));
-  try { await new AccountsStore(sqliteQuery(accountDb)).createAccount(legacyAccount, salt + ":" + digest); }
-  finally { accountDb.close(); }
   const legacyLogin = await request("/api/auth/login", undefined, "POST", { identifier: " Legacy-Learner ", password });
   assert.equal(legacyLogin.status, 200);
   assert.deepEqual(legacyLogin.body.account, legacyAccount);
   const oldClient = await request("/api/auth/login", undefined, "POST", { username: legacyAccount.username, password });
   assert.equal(oldClient.status, 200);
   assert.deepEqual(oldClient.body.account, legacyAccount);
+  const legacyEmailLogin = await request("/api/auth/login", undefined, "POST", { identifier: legacyEmailAccount.username, password });
+  assert.equal(legacyEmailLogin.status, 200);
+  assert.deepEqual(legacyEmailLogin.body.account, { ...legacyEmailAccount, email: legacyEmailAccount.username });
+
+  const picture = await readFile(new URL("./fixtures/avatar.jpg", import.meta.url));
+  const imageBase64 = picture.toString("base64");
+  assert.equal((await request(accountAvatarPath, undefined, "PUT", { imageBase64 })).status, 401);
+  assert.equal((await request(accountAvatarPath, a, "PUT", { imageBase64: "YWJj" })).status, 400);
+  const upload = await request(accountAvatarPath, a, "PUT", { imageBase64 });
+  assert.equal(upload.status, 200);
+  const version = upload.body.avatarVersion;
+  const avatarUrl = accountAvatarPath + "?v=" + version;
+  const avatar = await request(avatarUrl, a);
+  assert.equal(avatar.status, 200);
+  assert.equal(avatar.headers.get("content-type"), "image/jpeg");
+  assert.equal(avatar.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(avatar.body, picture);
+  assert.equal((await request(avatarUrl, b)).status, 404);
+  assert.equal((await request("/api/auth/session", a)).body.account.avatarVersion, version);
+  assert.equal((await request("/api/auth/session", b)).body.account.avatarVersion, undefined);
+  const replacement = await request(accountAvatarPath, a, "PUT", { imageBase64 });
+  assert.equal(replacement.status, 200);
+  assert.notEqual(replacement.body.avatarVersion, version);
+  assert.equal((await request(avatarUrl, a)).status, 404);
+  assert.deepEqual((await request(accountAvatarPath, a, "DELETE")).body, { avatarVersion: null });
+  assert.equal((await request(accountAvatarPath + "?v=" + replacement.body.avatarVersion, a)).status, 404);
+  assert.equal((await request("/api/auth/session", a)).body.account.avatarVersion, undefined);
 
   const aBootstrap = (await request("/api/bootstrap", a)).body;
   const bBootstrap = (await request("/api/bootstrap", b)).body;
@@ -123,6 +162,14 @@ test("local accounts isolate learning history and attribute text and voice usage
   assert.equal(textRequests, 1);
   assert.equal((await request("/api/coach/history?conversationId=same-key", a)).body.messages.length, 2);
   assert.deepEqual((await request("/api/coach/history?conversationId=same-key", b)).body.messages, []);
+
+  const exitAttempt = () => request(attemptPath + "/abandon", a, "POST", {});
+  const discarded = await Promise.all([exitAttempt(), exitAttempt()]);
+  assert.deepEqual(discarded.map(({ status, body }) => ({ status, body })), [
+    { status: 200, body: { ok: true } }, { status: 200, body: { ok: true } },
+  ]);
+  assert.equal((await request(attemptPath, a)).status, 404);
+  assert.equal((await request(attemptPath + "/abandon", b, "POST", {})).status, 404);
 
   const record = {
     id: crypto.randomUUID(), part: 2, topic: "Private topic", endedAt: new Date().toISOString(),

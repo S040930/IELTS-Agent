@@ -6,10 +6,10 @@
 
 - Node.js 22.13 或更新版本；macOS、Windows 或 Linux。
 - `npm ci` 后运行 `npm run dev`。
-- 浏览器打开 http://127.0.0.1:5173。新用户使用邮箱和密码注册，已有账号可以用原用户名登录。账号和模型用量保存在 `.data/accounts.sqlite`，学习记录保存在 `.data/users/`。
+- 浏览器打开 http://127.0.0.1:5173。注册时填写用户名、邮箱和密码，登录时可输入用户名或邮箱。账号和模型用量保存在 `.data/accounts.sqlite`，学习记录保存在 `.data/users/`。
 - 如需启用文本 AI，请创建 `.env` 并设置 `IELTS_AI_BASE_URL`、`IELTS_AI_MODEL` 和 `IELTS_AI_API_KEY`。
 
-邮箱目前只作为登录名，应用不会发送验证邮件；请使用自己常用的邮箱，并妥善保存密码。旧版 `.data/learning.sqlite` 的共享档案不会被自动归入新账号。
+注册时会校验邮箱格式，已有个人账号继续使用原来的登录方式。旧版 `.data/learning.sqlite` 的共享档案不会被自动归入新账号。
 
 本机数据不会自动上传到云端。题库内容包和安装说明见 [docs/content-package.md](docs/content-package.md)。
 

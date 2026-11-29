@@ -266,7 +266,10 @@ export class LearningStore {
   abandonAttempt(attemptId: string): void {
     const result = this.database.prepare("UPDATE drafts SET status='abandoned', updated_at=? WHERE id=? AND status='in_progress'")
       .run(utcNow(), attemptId);
-    if (result.changes !== 1) throw new StoreError("这份练习已结束或找不到记录。", 404);
+    if (result.changes === 1) return;
+    if (!this.database.prepare("SELECT 1 FROM drafts WHERE id=? AND status='abandoned'").get(attemptId)) {
+      throw new StoreError("这份练习已结束或找不到记录。", 404);
+    }
   }
 
   submitDraft(draft: AnswerDraft, activity: Activity, responses: QuestionResult[]): AttemptResult {

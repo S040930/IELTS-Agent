@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Account, ModelUsage, UsageSummary } from "../src/shared/accounts.js";
 
@@ -36,17 +37,48 @@ export async function initializeAccounts(query: Query): Promise<void> {
   ]) await query(sql);
 }
 
+export async function migrateAccountEmails(query: Query, dialect: "sqlite" | "postgres"): Promise<void> {
+  if (dialect === "postgres") {
+    await query("ALTER TABLE ielts_accounts ADD COLUMN IF NOT EXISTS email TEXT");
+  } else {
+    const columns = await query("PRAGMA table_info(ielts_accounts)");
+    if (!columns.some((column) => column.name === "email")) {
+      await query("ALTER TABLE ielts_accounts ADD COLUMN email TEXT");
+    }
+  }
+  // Earlier registrations stored the email in the username column.
+  await query("UPDATE ielts_accounts SET email=username WHERE email IS NULL AND username LIKE '%@%'");
+  await query("CREATE UNIQUE INDEX IF NOT EXISTS ielts_accounts_email ON ielts_accounts(email)");
+}
+
+export async function initializeAccountAvatars(query: Query): Promise<void> {
+  await query(`CREATE TABLE IF NOT EXISTS ielts_account_avatars (
+    user_id TEXT PRIMARY KEY REFERENCES ielts_accounts(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, image_base64 TEXT NOT NULL
+  )`);
+}
+
+function accountFrom(row: Row): Account {
+  return {
+    id: String(row.id), username: String(row.username),
+    ...(typeof row.email === "string" ? { email: row.email } : {}),
+    ...(typeof row.avatar_version === "string" ? { avatarVersion: row.avatar_version } : {}),
+  };
+}
+
 export class AccountsStore {
   constructor(private readonly query: Query) {}
 
-  async createAccount(account: Account, passwordHash: string): Promise<boolean> {
-    return (await this.query(`INSERT INTO ielts_accounts (id, username, password_hash) VALUES ($1,$2,$3)
-      ON CONFLICT (username) DO NOTHING RETURNING id`, [account.id, account.username, passwordHash])).length === 1;
+  async createAccount(account: Account & { email: string }, passwordHash: string): Promise<boolean> {
+    return (await this.query(`INSERT INTO ielts_accounts (id, username, email, password_hash) VALUES ($1,$2,$3,$4)
+      ON CONFLICT DO NOTHING RETURNING id`, [account.id, account.username, account.email, passwordHash])).length === 1;
   }
 
-  async findAccount(username: string): Promise<(Account & { passwordHash: string }) | undefined> {
-    const [row] = await this.query("SELECT id, username, password_hash FROM ielts_accounts WHERE username=$1", [username]);
-    return row && { id: String(row.id), username: String(row.username), passwordHash: String(row.password_hash) };
+  async findAccount(identifier: string): Promise<(Account & { passwordHash: string }) | undefined> {
+    const [row] = await this.query(`SELECT a.id, a.username, a.email, a.password_hash, av.version AS avatar_version
+      FROM ielts_accounts a LEFT JOIN ielts_account_avatars av ON av.user_id=a.id
+      WHERE a.username=$1 OR a.email=$1`, [identifier]);
+    return row && { ...accountFrom(row), passwordHash: String(row.password_hash) };
   }
 
   async startSession(tokenHash: string, userId: string, expiresAt: number): Promise<void> {
@@ -55,13 +87,32 @@ export class AccountsStore {
   }
 
   async session(tokenHash: string): Promise<Account | null> {
-    const [row] = await this.query(`SELECT a.id, a.username FROM ielts_sessions s JOIN ielts_accounts a ON a.id=s.user_id
+    const [row] = await this.query(`SELECT a.id, a.username, a.email, av.version AS avatar_version
+      FROM ielts_sessions s JOIN ielts_accounts a ON a.id=s.user_id
+      LEFT JOIN ielts_account_avatars av ON av.user_id=a.id
       WHERE s.token_hash=$1 AND s.expires_at > $2`, [tokenHash, Date.now()]);
-    return row ? { id: String(row.id), username: String(row.username) } : null;
+    return row ? accountFrom(row) : null;
   }
 
   async endSession(tokenHash: string): Promise<void> {
     await this.query("DELETE FROM ielts_sessions WHERE token_hash=$1", [tokenHash]);
+  }
+
+  async avatar(userId: string, version: string): Promise<string | undefined> {
+    const [row] = await this.query("SELECT image_base64 FROM ielts_account_avatars WHERE user_id=$1 AND version=$2", [userId, version]);
+    return row && String(row.image_base64);
+  }
+
+  async saveAvatar(userId: string, imageBase64: string): Promise<string> {
+    const version = randomUUID();
+    await this.query(`INSERT INTO ielts_account_avatars (user_id, version, image_base64) VALUES ($1,$2,$3)
+      ON CONFLICT (user_id) DO UPDATE SET version=excluded.version, image_base64=excluded.image_base64`,
+    [userId, version, imageBase64]);
+    return version;
+  }
+
+  async removeAvatar(userId: string): Promise<void> {
+    await this.query("DELETE FROM ielts_account_avatars WHERE user_id=$1", [userId]);
   }
 
   async allowAuthRequest(scope: string, limit: number): Promise<boolean> {

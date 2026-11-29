@@ -7,6 +7,7 @@ import { goalFormReducer, type GoalForm } from "./services/goal-form.js";
 import { Icon, type IconName } from "./components/Icon.js";
 import { SpeakingPage } from "./components/SpeakingPage.js";
 import { LoginView } from "./components/LoginView.js";
+import { AccountAvatar, AccountPanel } from "./components/AccountPanel.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { ExamPreparation, type Preparation } from "./components/ExamPreparation.js";
 
@@ -68,7 +69,7 @@ const applyTheme = (mode: ThemeMode) => {
 };
 
 /* ===== hash 路由 =====
-   应用内导航统一走 navigate（同步 setState + 写 hash）；
+   应用内导航通过 navigate 更新状态，并写入不会触发 hashchange 的历史记录；
    hashchange 只作为浏览器侧（后退/前进/深链）的唯一入口。 */
 const routablePages: ReadonlySet<string> = new Set(["home", "listening", "reading", "speaking", "mock", "review", "profile", "settings", "workspace", "preparation"]);
 const parseHash = (hash: string): Page | undefined => {
@@ -107,17 +108,21 @@ export function App() {
   }, []);
 
   if (account === undefined) return <div className="loading-shell" aria-busy="true"><main className="skeleton-main"><span className="skeleton skeleton-heading" /><p className="loading-caption">正在检查登录状态…</p></main></div>;
-  if (!account) return <LoginView initialError={error} onSubmit={async (mode, identifier, password) => {
-    const session = await api[mode](identifier, password);
+  if (!account) return <LoginView initialError={error} onSubmit={async (credentials) => {
+    const session = credentials.mode === "register"
+      ? await api.register(credentials.username, credentials.email, credentials.password)
+      : await api.login(credentials.identifier, credentials.password);
     if (!session.account) throw new Error("会话尚未建立，请重试。");
     setRequestAccount(session.account.id);
     setAccount(session.account);
     notifyAccountChange();
   }} />;
-  return <LearningApp account={account} />;
+  return <LearningApp account={account} onAvatarChange={(avatarVersion) => {
+    setAccount((current) => current?.id === account.id ? { ...current, avatarVersion: avatarVersion ?? undefined } : current);
+  }} />;
 }
 
-function LearningApp({ account }: { account: Account }) {
+function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarChange: (version: string | null) => void }) {
   const activeAttemptKey = "ielts-active-attempt:" + account.id;
   const [page, setPage] = useState<Page>(() => parseHash(window.location.hash) ?? "home");
   const [workspaceReturnPage, setWorkspaceReturnPage] = useState<Page>("home");
@@ -304,7 +309,7 @@ function LearningApp({ account }: { account: Account }) {
 
   const navigate = useCallback((next: Page) => {
     setPage(next);
-    if (parseHash(window.location.hash) !== next) window.location.hash = "#/" + next;
+    if (parseHash(window.location.hash) !== next) window.history.pushState(null, "", "#/" + next);
   }, []);
 
   const startActivity = useCallback(async (id: string, mode: ActivityMode = "practice", taskId?: string, reviewIds?: string[], questionIds?: string[]) => {
@@ -426,9 +431,12 @@ function LearningApp({ account }: { account: Account }) {
 
   const goHome = useCallback(() => {
     if (session?.result) localStorage.removeItem(activeAttemptKey);
-    navigate(workspaceReturnPage === "workspace" ? "home" : workspaceReturnPage); setCoachOpen(false);
+    setSession(undefined);
+    setCoachOpen(false);
+    setError("");
+    navigate(workspaceReturnPage === "workspace" ? "home" : workspaceReturnPage);
     void refresh().catch((reason) => setError(errorMessage(reason)));
-  }, [navigate, refresh, session, workspaceReturnPage]);
+  }, [activeAttemptKey, navigate, refresh, session?.result, workspaceReturnPage]);
 
   const toggleRail = useCallback(() => {
     setRailHidden((hidden) => {
@@ -472,7 +480,7 @@ function LearningApp({ account }: { account: Account }) {
         </nav>
       </div>)}
       <div className="rail-account">
-        <span className="rail-avatar" aria-hidden="true">{account.username.slice(0, 1).toUpperCase()}</span>
+        <AccountAvatar account={account} className="rail-avatar" />
         <span className="rail-account-copy" title={account.username}><strong>{account.username}</strong></span>
         <button className="rail-theme" type="button" aria-label={resolvedDark ? "切换到浅色外观" : "切换到深色外观"} title={resolvedDark ? "切换到浅色外观" : "切换到深色外观"} onClick={() => selectTheme(resolvedDark ? "light" : "dark")}><Icon name={resolvedDark ? "sun" : "moon"} size={15} /></button>
         <button className="rail-logout" type="button" aria-label="退出登录" title="退出登录" onClick={() => void logout()}><Icon name="logout" size={15} /></button>
@@ -480,13 +488,13 @@ function LearningApp({ account }: { account: Account }) {
     </aside>
     <main className="page-main" key={page}>
       {railHidden && <div className="rail-toolbar"><button className="rail-expand" type="button" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleRail}><Icon name="menu" size={18} /></button></div>}
-      {page === "home" && <HomePage data={data} today={today} tasks={todayTasks} onPage={navigate} onTask={startTask} onActivity={(id) => void startActivity(id)} onLock={(task) => void perform(() => api.updatePlan(task.id, { locked: !task.locked }), (updated) => { applyData(updated); setToast(task.locked ? "已解除任务锁定，重新规划时可调整。" : "已锁定任务，重新规划时会保留。"); })} onAttempt={(id) => void openAttempt(id)} pendingAttempt={pendingAttempt} onSetup={() => navigate("settings")} busy={busy} onConfirmProposal={confirmPlanProposal} onDismissProposal={dismissPlanProposal} onRetryProposal={retryPlanProposal} />}
+      {page === "home" && <HomePage data={data} today={today} tasks={todayTasks} onPage={navigate} onTask={startTask} onActivity={(id) => void startActivity(id)} onLock={(task) => void perform(() => api.updatePlan(task.id, { locked: !task.locked }), (updated) => { applyData(updated); setToast(task.locked ? "已解除任务锁定，重新规划时可调整。" : "已锁定任务，重新规划时会保留。"); })} onAttempt={(id) => void openAttempt(id)} pendingAttempt={pendingAttempt} onSetup={() => { navigate("profile"); window.scrollTo({ top: 0, behavior: "instant" }); }} busy={busy} onConfirmProposal={confirmPlanProposal} onDismissProposal={dismissPlanProposal} onRetryProposal={retryPlanProposal} />}
       {(page === "reading" || page === "listening") && <LibraryPage section={page} data={data} onStart={(id) => void startActivity(id)} />}
       {page === "speaking" && <SpeakingPage />}
       {page === "mock" && <MockPage data={data} onStart={(section) => void startMock(section)} busy={busy} />}
       {page === "review" && <ReviewPage data={data} onStart={(id, ids) => void startActivity(id, "review", undefined, ids)} />}
-      {page === "profile" && <ProfilePage data={data} onAttempt={(id) => void openAttempt(id)} busy={busy} pendingAttempt={pendingAttempt} />}
-      {page === "settings" && <SettingsPage account={account} data={data} busy={busy} error={error} onSave={saveProfile} onLogout={() => void logout()} themeMode={themeMode} onThemeChange={selectTheme} />}
+      {page === "profile" && <ProfilePage data={data} onAttempt={(id) => void openAttempt(id)} busy={busy} error={error} onSave={saveProfile} pendingAttempt={pendingAttempt} />}
+      {page === "settings" && <SettingsPage account={account} onAvatarChange={onAvatarChange} onLogout={() => void logout()} themeMode={themeMode} onThemeChange={selectTheme} />}
       {page === "preparation" && preparation && <ExamPreparation key={preparation.activity.id} preparation={preparation} busy={busy} onBack={() => { setPreparation(undefined); navigate(workspaceReturnPage); setError(""); }} onStart={launchPreparation} />}
       {page === "workspace" && session && <WorkspacePage activeAttemptKey={activeAttemptKey} session={session} plugin={data.plugins.find((item) => item.section === session.activity.pluginId)} skillLabels={data.skillLabels} busy={busy} submitting={submitting} error={error} onBack={goHome} onAnswer={(answers) => setSession((current) => current ? { ...current, draft: { ...current.draft, answers } } : current)} onQuestion={setQuestionId} onSubmit={submit} onCoach={() => { setCoachOpen(true); void loadHistory(); }} onCause={(qid, tag, cause) => confirmCause(session.draft.attemptId, qid, tag, cause)} onAudioInterrupted={(reason) => { if (session.draft.mode === "mock") setSession((current) => current ? { ...current, draft: { ...current.draft, interruption: reason } } : current); }} exitPromptToken={exitPromptToken} />}
     </main>
@@ -583,7 +591,7 @@ function HomePage({ data, today, tasks, onPage, onTask, onActivity, onLock, onAt
     </div>
       </div>
       <aside className="home-side">
-        <section className="side-card">
+        {data.profile.setupComplete && <section className="side-card">
           <h3>学习目标</h3>
           <ul className="side-list">
             <li><span className="icon-tile sm"><Icon name="time" size={15} /></span><div><span>每日投入</span><strong>{data.profile.dailyMinutes} 分钟</strong></div></li>
@@ -591,7 +599,7 @@ function HomePage({ data, today, tasks, onPage, onTask, onActivity, onLock, onAt
             <li><span className="icon-tile sm tone-reading"><Icon name="book" size={15} /></span><div><span>阅读目标</span><strong>{data.profile.targetReading.toFixed(1)}</strong></div></li>
           </ul>
           <button className="text-action" onClick={onSetup}>调整目标 <Icon name="arrow" size={14} /></button>
-        </section>
+        </section>}
         <section className="side-card side-card-accent">
           <h3>到期复习</h3>
           <p className="side-figure">{data.dueReviews}<span>道</span></p>
@@ -720,10 +728,32 @@ function LibraryPage({ section, data, onStart }: { section: "reading" | "listeni
     </div>
   </div>;
 }
-function ProfilePage({ data, onAttempt, busy, pendingAttempt }: { data: BootstrapData; onAttempt: (id: string) => void; busy: boolean; pendingAttempt: string }) {
+function ProfilePage({ data, onAttempt, busy, error, onSave, pendingAttempt }: {
+  data: BootstrapData;
+  onAttempt: (id: string) => void;
+  busy: boolean;
+  error: string;
+  onSave: (value: Omit<BootstrapData["profile"], "id" | "updatedAt">) => Promise<boolean>;
+  pendingAttempt: string;
+}) {
+  const [{ value: form, saved }, updateForm] = useReducer(goalFormReducer, { value: data.profile, dirty: false, saved: false });
+  useEffect(() => {
+    updateForm({ type: "sync", value: data.profile });
+  }, [data.profile]);
+
+  async function saveGoals(event: FormEvent) {
+    event.preventDefault();
+    if (busy || saved) return;
+    if (await onSave({ ...form, setupComplete: true })) updateForm({ type: "saved", value: form });
+  }
+
   const total = data.attempts.reduce((sum, item) => sum + item.total, 0);
   const correct = data.attempts.reduce((sum, item) => sum + item.score, 0);
   return <div className="page-content"><PageHeader eyebrow="Profile" title="学习画像" subtitle="短练习保留原始答对数，不用少量题目猜测 Band 分数。重复的新题表现会逐步累积证据。" />
+    <section className="profile-form profile-edit learning-goals" aria-labelledby="learning-goals-title">
+      <div><h2 id="learning-goals-title">学习目标</h2><p className="profile-note">目标分数、考试日期和每天的学习时间会用于安排学习计划。</p></div>
+      <ProfileForm value={form} busy={busy} saved={saved} error={error} onChange={(value) => updateForm({ type: "change", value })} onSubmit={(event) => void saveGoals(event)} />
+    </section>
     <div className="data-grid"><DataStat label="最近 40 次答对" value={correct + " / " + total} icon="circle-check" tone="tone-reading" /><DataStat label="最近 40 次正确率" value={total ? percent(correct, total) + "%" : "暂无记录"} icon="chart" /><DataStat label="到期复习" value={data.dueReviews + " 道"} icon="repeat" tone="tone-review" /></div>
     <section className="profile-evidence"><div className="section-heading"><h2>听力与阅读能力证据</h2><span className="mode-pill">新题表现优先</span></div>
       {data.evidence.length ? <div className="evidence-list">{data.evidence.map((item) => <article className="evidence-row" key={item.pluginId + ":" + item.skillTag}><strong>{skillName(data.skillLabels, item.skillTag)}</strong><span>{sectionLabel[item.pluginId]} · 近 30 天独立答对 {item.recentIndependentCorrect ?? 0}/{item.recentIndependentSamples ?? 0} · 用提示 {item.recentHinted ?? 0}</span><div className="evidence-meter"><i style={{ width: percent(item.recentIndependentCorrect ?? 0, item.recentIndependentSamples ?? 0) + "%" }} /></div><span className="confidence">{item.evidenceStatus === "insufficient" ? "证据不足 · 需要基线练习" : confidenceText(item.confidence)}{item.userConfirmedCause ? " · " + item.userConfirmedCause : ""}</span></article>)}</div> : <div className="empty-callout"><Icon name="chart" /><div className="empty-callout-copy"><strong>先完成一次练习，画像才会开始形成</strong><p>一次结果只是线索；重复的新题表现才会提高判断把握。</p></div></div>}
@@ -744,16 +774,10 @@ function ProfileForm({ value, busy, saved, error, onChange, onSubmit }: { value:
     <label className="field"><span>每日可投入时间</span><select className="input" value={value.dailyMinutes} onChange={(event) => onChange({ ...value, dailyMinutes: Number(event.target.value) })}>{[15, 20, 30, 45, 60, 90, 120, 180].map((minutes) => <option key={minutes} value={minutes}>{minutes} 分钟</option>)}</select></label>
   </div></fieldset><div className="profile-form-actions"><p className={"profile-save-feedback" + (error ? " is-error" : "")} role={error ? "alert" : "status"}>{busy ? "正在保存目标，请稍候…" : error || (saved ? "目标已保存。" : "")}</p><button type="submit" className="button button-primary" disabled={busy || saved}>{busy ? "保存中…" : saved ? "已保存" : "保存目标"} <Icon name={saved ? "circle-check" : "arrow"} size={15} /></button></div></form>;
 }
-function SettingsPage({ account, data, busy, error, onSave, onLogout, themeMode, onThemeChange }: { account: Account; data: BootstrapData; busy: boolean; error: string; onSave: (value: Omit<BootstrapData["profile"], "id" | "updatedAt">) => Promise<boolean>; onLogout: () => void; themeMode: ThemeMode; onThemeChange: (mode: ThemeMode) => void }) {
-  const [{ value: form, saved }, updateForm] = useReducer(goalFormReducer, { value: data.profile, dirty: false, saved: false });
-  useEffect(() => {
-    updateForm({ type: "sync", value: data.profile });
-  }, [data.profile]);
-  return <div className="page-content"><PageHeader eyebrow="Settings" title="设置" subtitle="调整备考目标和每天的学习节奏。" />
-    <section className="profile-form profile-edit"><div><h2>学习偏好</h2><p className="profile-note">这些设置会帮助我们安排适合你的练习时间。你可以随时调整。</p></div><ProfileForm value={form} busy={busy} saved={saved} error={error} onChange={(value) => updateForm({ type: "change", value })} onSubmit={(event) => { event.preventDefault(); if (!busy && !saved) void onSave({ ...form, setupComplete: true }).then((ok) => { if (ok) updateForm({ type: "saved", value: form }); }); }} /></section>
+function SettingsPage({ account, onAvatarChange, onLogout, themeMode, onThemeChange }: { account: Account; onAvatarChange: (version: string | null) => void; onLogout: () => void; themeMode: ThemeMode; onThemeChange: (mode: ThemeMode) => void }) {
+  return <div className="page-content"><AccountPanel account={account} onAvatarChange={onAvatarChange} onLogout={onLogout} />
     <section className="profile-form profile-edit"><div><h2>界面</h2><p className="profile-note">深色适合夜间刷题；考试界面始终与真实机考一致，保持浅色。</p></div><div className="field"><span id="theme-group-label">外观</span><div className="segmented-control" style={{ "--seg-index": Math.max(0, themeOptions.findIndex((option) => option.value === themeMode)) } as CSSProperties} role="radiogroup" aria-labelledby="theme-group-label">{themeOptions.map((option) => { const selected = themeMode === option.value; return <button key={option.value} type="button" role="radio" aria-checked={selected} className={"segmented-option" + (selected ? " is-active" : "")} onClick={() => onThemeChange(option.value)}><Icon name={option.icon} size={14} /><span>{option.label}</span></button>; })}</div></div></section>
     <UsagePanel />
-    <section className="profile-form profile-edit account-panel"><div><h2>我的账号</h2><p className="profile-note">{account.username}</p></div><button className="button button-soft" onClick={onLogout}>退出登录</button></section>
   </div>;
 }
 
@@ -885,8 +909,20 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
-  /* App 层吞掉后退手势时递增 token，这里弹出与工具菜单同一个退出确认。 */
-  useEffect(() => { if (exitPromptToken && !resultRef.current) setExitOpen(true); }, [exitPromptToken]);
+  const [exitPending, setExitPending] = useState(false);
+  const [exitError, setExitError] = useState("");
+  const cancelExit = useCallback(() => {
+    if (abandoningAttempt.current) return;
+    setExitOpen(false);
+    setExitError("");
+  }, []);
+  /* App 层拦截后退时发出新的退出确认，同一次确认不会传给下次练习。 */
+  const lastExitPrompt = useRef(exitPromptToken);
+  useEffect(() => {
+    if (lastExitPrompt.current === exitPromptToken) return;
+    lastExitPrompt.current = exitPromptToken;
+    if (!resultRef.current) setExitOpen(true);
+  }, [exitPromptToken]);
   const [noticeVisible, setNoticeVisible] = useState(true);
   useEffect(() => {
     setNoticeVisible(true);
@@ -1099,8 +1135,8 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
   async function discardAttempt() {
     if (abandoningAttempt.current) return;
     abandoningAttempt.current = true;
-    setMountError("");
-    setSaving(true);
+    setExitError("");
+    setExitPending(true);
     try {
       await saveQueue.current.catch(() => undefined);
       await api.abandonAttempt(draft.attemptId);
@@ -1115,9 +1151,9 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
       onBack();
     } catch (reason) {
       abandoningAttempt.current = false;
-      setMountError("Could not exit this attempt: " + errorMessage(reason));
+      setExitError("Could not exit this attempt: " + errorMessage(reason));
     } finally {
-      setSaving(false);
+      setExitPending(false);
     }
   }
   function triggerPracticeControl(selector: string) {
@@ -1128,10 +1164,10 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
 
   useEffect(() => {
     if (!exitOpen) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setExitOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") cancelExit(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exitOpen]);
+  }, [cancelExit, exitOpen]);
 
   return <div className="page-content workspace-content exam-mode">
     <header className="exam-bar">
@@ -1178,13 +1214,14 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
       </div>
     </div>}
     {result && <ResultCauses session={session} onCause={onCause} onBack={onBack} busy={busy} saving={saving} skillLabels={skillLabels} />}
-    {exitOpen && <div className="exam-exit-overlay" role="presentation" onClick={() => setExitOpen(false)}>
-      <div className="exam-exit-dialog" role="dialog" aria-modal="true" aria-label={mock ? "Exit test" : "Exit practice"} onClick={(event) => event.stopPropagation()}>
+    {exitOpen && <div className="exam-exit-overlay" role="presentation" onClick={cancelExit}>
+      <div className="exam-exit-dialog" role="dialog" aria-modal="true" aria-busy={exitPending} aria-label={mock ? "Exit test" : "Exit practice"} onClick={(event) => event.stopPropagation()}>
         <h2>{mock ? "Exit test?" : "Exit practice?"}</h2>
         <p>Leaving now will discard this attempt’s answers and timer. You can continue the test or exit this attempt.</p>
+        {exitError && <p className="exam-exit-detail" role="alert">{exitError}</p>}
         <div className="exam-exit-actions">
-          <button type="button" className="button button-primary" autoFocus onClick={() => setExitOpen(false)}>Continue test</button>
-          <button type="button" className="button button-soft exam-exit-discard" onClick={() => void discardAttempt()}>Exit and discard</button>
+          <button type="button" className="button button-primary" autoFocus disabled={exitPending} onClick={cancelExit}>Continue test</button>
+          <button type="button" className="button button-soft exam-exit-discard" disabled={exitPending} onClick={() => void discardAttempt()}>{exitPending ? "Exiting…" : "Exit and discard"}</button>
         </div>
       </div>
     </div>}

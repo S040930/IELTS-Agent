@@ -122,9 +122,29 @@
 .profile-save-feedback { flex: 1 1 200px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .profile-save-feedback.is-error { color: var(--danger); }
 .profile-edit { margin: 0; }
-.profile-form.account-panel > .button { align-self: center; justify-self: start; }
+.account-profile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 22px;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.account-profile + .profile-form { margin-top: 14px; }
+.profile-avatar { display: grid; width: 84px; height: 84px; place-items: center; border-radius: 50%; background: var(--accent-wash); color: var(--accent-ink); font-size: 30px; font-weight: 650; }
+.account-profile-info h1 { margin: 0; color: var(--ink); font-size: clamp(23px, 3vw, 34px); font-weight: 650; letter-spacing: var(--tracking-display); line-height: 1.15; overflow-wrap: anywhere; }
+.account-email { margin: 5px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.account-avatar-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.avatar-feedback { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+.avatar-feedback:empty { margin: 0; }
+.avatar-feedback.is-error { color: var(--danger); }
+.profile-logout { justify-self: end; }
 .profile-edit h2 { margin: 0; color: var(--ink); font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
 .profile-edit .profile-note { margin: 6px 0 0; }
+.learning-goals { margin-bottom: 16px; }
 
 /* 数据统计 */
 .data-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 0 0 4px; animation: rise-in .24s var(--ease-out) both; }

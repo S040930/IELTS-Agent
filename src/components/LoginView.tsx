@@ -2,13 +2,18 @@ import { useState, type FormEvent } from "react";
 import { Icon } from "./Icon.js";
 
 type Mode = "login" | "register";
+type Credentials =
+  | { mode: "login"; identifier: string; password: string }
+  | { mode: "register"; username: string; email: string; password: string };
 
 export function LoginView({ initialError, onSubmit }: {
   initialError: string;
-  onSubmit: (mode: Mode, identifier: string, password: string) => Promise<void>;
+  onSubmit: (credentials: Credentials) => Promise<void>;
 }) {
   const [mode, setMode] = useState<Mode>("login");
   const [identifier, setIdentifier] = useState("");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
@@ -19,7 +24,9 @@ export function LoginView({ initialError, onSubmit }: {
     if (busy) return;
     setBusy(true);
     setError("");
-    try { await onSubmit(mode, identifier, password); }
+    try {
+      await onSubmit(registering ? { mode, username, email, password } : { mode, identifier, password });
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : "暂时无法登录，请重试。"); }
     finally { setBusy(false); }
   }
@@ -39,13 +46,23 @@ export function LoginView({ initialError, onSubmit }: {
         </div>
       </div>
       <h1>{registering ? "创建个人学习账号" : "欢迎回到学习空间"}</h1>
-      <p className="login-copy">{registering ? "使用邮箱创建账号，学习记录只属于你。" : "登录后继续你的听力、阅读机考训练与 AI 口语对话。"}</p>
+      <p className="login-copy">{registering ? "注册后可用用户名或邮箱登录。" : "登录后继续你的听力、阅读机考训练与 AI 口语对话。"}</p>
       <form onSubmit={(event) => void submit(event)}>
-        <label className="field"><span>{registering ? "邮箱" : "邮箱或用户名"}</span>
-          <input type={registering ? "email" : "text"} autoComplete="username" autoCapitalize="none" spellCheck={false}
-            className="input" value={identifier} onChange={(event) => setIdentifier(event.target.value)}
-            required maxLength={254} autoFocus />
-        </label>
+        {registering ? <>
+          <label className="field"><span>用户名</span>
+            <input autoComplete="username" autoCapitalize="none" spellCheck={false} className="input"
+              value={username} onChange={(event) => setUsername(event.target.value)}
+              required minLength={3} maxLength={32} autoFocus aria-describedby="username-requirements" />
+          </label>
+          <p className="login-hint" id="username-requirements">3–32 位英文字母、数字、点、下划线或连字符，以字母或数字开头。</p>
+          <label className="field"><span>邮箱</span>
+            <input type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} className="input"
+              value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
+          </label>
+        </> : <label className="field"><span>用户名或邮箱</span>
+          <input autoComplete="username" autoCapitalize="none" spellCheck={false} className="input"
+            value={identifier} onChange={(event) => setIdentifier(event.target.value)} required maxLength={254} autoFocus />
+        </label>}
         <label className="field"><span>密码</span>
           <input autoComplete={registering ? "new-password" : "current-password"} className="input" type="password"
             value={password} onChange={(event) => setPassword(event.target.value)}
