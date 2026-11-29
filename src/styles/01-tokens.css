@@ -142,6 +142,17 @@
   /* 焦点环与动效曲线 */
   --ring: 3px solid rgba(79, 70, 229, .30);
   --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --motion-quick: 140ms;
+  --motion-page: 180ms;
+  --motion-theme: 320ms;
+  --motion-check: 160ms;
+  --motion-completion: 480ms;
+  --motion-progress: 360ms;
+  --motion-progress-delay: 100ms;
+  --motion-next-delay: 300ms;
+  --motion-proposal: 176ms;
+  --motion-proposal-stagger: 32ms;
+  --motion-sparkle: 1100ms;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Helvetica, Inter, system-ui, "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-serif: Georgia, "Times New Roman", "Songti SC", serif;

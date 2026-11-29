@@ -23,7 +23,7 @@ const paths: Record<IconName, ReactNode> = {
   sparkle: <><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/><path d="m19 14 1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2z"/></>,
   play: <path d="m8 5 12 7-12 7z"/>,
   volume: <><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></>,
-  "circle-check": <><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></>,
+  "circle-check": <><circle cx="12" cy="12" r="9"/><path pathLength={1} d="m8 12 2.5 2.5L16 9"/></>,
   search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></>,
   caret: <path d="m6 9 6 6 6-6"/>,
   gauge: <><path d="M5 18a7 7 0 0 1 14 0"/><path d="m12 18 3.2-5.2"/><circle cx="12" cy="18" r="1.1"/></>,

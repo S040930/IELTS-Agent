@@ -20,24 +20,6 @@
   .home-side { position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* 表格列在中等宽度放不下：题库行改为两段式，元信息挤到标题下方一行 */
-@media (max-width: 1080px) {
-  /* 左栏单卡筛选在中等宽度内分两栏并排 */
-  .library-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
-  .library-toolbar, .library-side, .library-main { grid-row: auto; grid-column: 1; }
-  .library-side { position: static; }
-  .library-filter-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
-  .library-filter-card .filter-group + .filter-group { margin-top: 0; padding-top: 0; padding-left: 24px; border-top: 0; border-left: 1px solid var(--hairline); }
-  .library-head { display: none; }
-  .library-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 12px 40px 12px 16px; }
-  .library-body { flex: 1 1 240px; }
-  .library-cell:empty { display: none; }
-  .library-cell + .library-cell::before { margin-right: 8px; color: var(--line-strong); content: "·"; }
-  .library-cell:empty + .library-cell::before { content: none; }
-  .library-row > .library-cell:nth-child(3) { justify-self: auto; }
-  .library-open { padding-right: 16px; }
-}
-
 @media (max-width: 900px) {
   :root { --rail: 68px; }
   /* 窄屏侧栏只留图标；组标题与品牌文字隐藏，待复习数收成小圆点 */
@@ -136,14 +118,11 @@
   .proposal-day h3 { flex-wrap: wrap; gap: 4px 12px; }
   .proposal-day li > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .plan-proposal-actions .button { flex: 1 1 auto; }
-  .library-toolbar { flex-direction: column; align-items: stretch; gap: 10px; }
-  .library-filter-card { grid-template-columns: minmax(0, 1fr); }
-  .library-filter-card .filter-group + .filter-group { margin-top: 14px; padding-top: 14px; padding-left: 0; border-top: 1px solid var(--hairline); border-left: 0; }
-  /* 列向排列时清除行内的 flex-basis，否则输入框会被拉到 280px 高 */
-  .search-field { flex: 0 0 auto; width: 100%; max-width: none; }
-  .library-row { padding: 12px 34px 12px 12px; }
-  /* 窄屏标题允许两行，避免只剩半句话 */
-  .library-title-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .library-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+  .library-toolbar .search-field { grid-column: 1 / -1; }
+  .library-toolbar .search-field input { font-size: 16px; }
+  .library-row { grid-template-areas: "title action" "meta meta"; gap: 4px 8px; padding: 12px; }
+  .library-open { align-self: start; padding: 3px 4px; }
   .mock-card { grid-template-columns: 1fr; gap: 14px; padding: 16px; }
   .mock-card > .button { grid-column: 1; justify-self: start; }
   .review-card { grid-template-columns: 1fr; gap: 12px; padding: 16px; }
@@ -178,6 +157,11 @@
   .exam-report-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .exam-skill-row { grid-template-columns: minmax(0, 1fr) auto; }
   .exam-skill-meter { grid-row: 2; grid-column: 1 / -1; }
+}
+
+@media (max-width: 360px) {
+  .library-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .library-summary { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; }
 }
 
 /* ===== ⑨ 无障碍偏好 ===== */

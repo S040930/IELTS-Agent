@@ -1,0 +1,72 @@
+/* Name the main surface only for ordinary navigation. Its overlay lets the rail receive clicks. */
+:root[data-transition="page"] { view-transition-name: none; }
+:root[data-transition="page"] .page-main { view-transition-name: learning-page; background: var(--page); }
+:root[data-transition="page"]::view-transition { pointer-events: none; }
+:root[data-transition="page"]::view-transition-group(learning-page),
+:root[data-transition="screen"]::view-transition-group(root) {
+  animation-name: none;
+  animation-duration: var(--motion-page);
+  animation-timing-function: var(--ease-out);
+}
+
+/* Keep a captured mount from starting a second entrance after the transition finishes. */
+.page-main[data-transitioned] :is(.page-content:not(.exam-mode), .hero-card, .quick-links, .home-body, .data-grid, .mock-list, .review-list) {
+  animation: none;
+}
+
+:root[data-transition="theme"]::view-transition-group(root),
+:root[data-transition="theme"]::view-transition-old(root) { animation: none; }
+:root[data-transition="theme"]::view-transition-new(root) {
+  animation: reveal-theme var(--motion-theme) var(--ease-out) both;
+  mix-blend-mode: normal;
+}
+@keyframes reveal-theme {
+  from { clip-path: circle(0 at var(--reveal-x) var(--reveal-y)); }
+  to { clip-path: circle(var(--reveal-radius) at var(--reveal-x) var(--reveal-y)); }
+}
+
+.toast.is-leaving { animation: toast-out var(--motion-quick) var(--ease-out) both; pointer-events: none; }
+@keyframes toast-out { to { opacity: 0; transform: translateY(4px); } }
+
+.nav-badge-change { animation: badge-in var(--motion-quick) var(--ease-out) both; }
+@keyframes badge-in { from { opacity: .4; } }
+
+.task-row.is-celebrating { animation: task-completed var(--motion-completion) var(--ease-out); }
+.is-celebrating .completion-status path {
+  stroke-dasharray: 1;
+  animation: draw-check var(--motion-check) var(--ease-out) both;
+}
+@keyframes task-completed { from { background-color: var(--success-tint); } }
+@keyframes draw-check { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+.task-next-badge { position: relative; overflow: hidden; background: var(--accent-tint); }
+.task-next-badge > span { position: relative; }
+.task-next-badge:is(.is-waiting, .is-arriving) { background: var(--surface); }
+.task-next-badge.is-arriving::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--accent-tint);
+  transform-origin: left center;
+  animation: next-task-in var(--motion-page) var(--ease-out) var(--motion-next-delay) both;
+}
+@keyframes next-task-in { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+.proposal-generating {
+  display: inline-flex;
+  animation: proposal-breathe var(--motion-sparkle) ease-in-out 2;
+}
+@keyframes proposal-breathe { 50% { opacity: .68; transform: scale(1.12); } }
+
+.proposal-content.is-entering { animation: proposal-in var(--motion-proposal) var(--ease-out) backwards; }
+.proposal-content.is-entering .proposal-day li {
+  animation: badge-in var(--motion-proposal) var(--ease-out) calc(var(--row-order) * var(--motion-proposal-stagger)) backwards;
+}
+@keyframes proposal-in { from { opacity: 0; transform: translateY(4px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+  .toast.is-leaving, .nav-badge-change, .proposal-generating, .proposal-content.is-entering, .proposal-content.is-entering .proposal-day li {
+    animation: none;
+  }
+}

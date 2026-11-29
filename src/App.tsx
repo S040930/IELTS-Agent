@@ -10,6 +10,9 @@ import { LoginView } from "./components/LoginView.js";
 import { AccountAvatar, AccountPanel } from "./components/AccountPanel.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { ExamPreparation, type Preparation } from "./components/ExamPreparation.js";
+import { buttonOrigin, createMotionController, type MotionOrigin } from "./services/motion.js";
+import { HomeProgress, useCompletionFeedback, type CompletedTask } from "./components/home-feedback.js";
+import { useToastPresence } from "./components/use-toast-presence.js";
 
 type Page = "speaking" | "home" | "listening" | "reading" | "mock" | "review" | "profile" | "settings" | "workspace" | "preparation";
 type Session = { activity: PublicActivity; draft: AnswerDraft; result?: AttemptResult };
@@ -51,6 +54,7 @@ const questionTypeNames: Record<string, string> = {
 const skillName = (labels: Record<string, string>, tag: string) =>
   labels[tag] ?? questionTypeNames[tag.replace(/^[a-z]+\./, "")] ?? tag.replace(/^[a-z]+\./, "").replace(/[-_]+/g, " ").replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
 const percent = (value: number, total: number) => total ? Math.round(value / total * 100) : 0;
+const taipeiToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
 const monthDay = (date: string) => new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date(date + "T12:00:00"));
 const themeKey = "ielts-theme";
 type ThemeMode = "system" | "light" | "dark";
@@ -66,6 +70,7 @@ const applyTheme = (mode: ThemeMode) => {
   if (dark) document.documentElement.dataset.theme = "dark";
   else delete document.documentElement.dataset.theme;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0a0d13" : "#eaeef6");
+  return dark;
 };
 
 /* ===== hash 路由 =====
@@ -127,6 +132,10 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
   const [page, setPage] = useState<Page>(() => parseHash(window.location.hash) ?? "home");
   const [workspaceReturnPage, setWorkspaceReturnPage] = useState<Page>("home");
   const [data, setData] = useState<BootstrapData>();
+  const [motion] = useState(createMotionController);
+  const [pageMoving, setPageMoving] = useState(false);
+  const [transitionedPage, setTransitionedPage] = useState<Page>();
+  const [completedTask, setCompletedTask] = useState<CompletedTask>();
   const [session, setSession] = useState<Session>();
   const [preparation, setPreparation] = useState<Preparation>();
   const [coachOpen, setCoachOpen] = useState(false);
@@ -138,6 +147,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
   const [questionId, setQuestionId] = useState("");
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
+  const notice = useToastPresence(error, toast);
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState("");
@@ -168,43 +178,73 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     return value;
   }, []);
 
-  /* 主题解析：只在偏好或系统配色真实变化时重导出，与首帧内联脚本同算法（幂等）。 */
+  const requestedTheme = useRef(themeMode);
+  const appliedTheme = useRef(themeMode);
+  useEffect(() => () => motion.cancel(), [motion]);
+
   useEffect(() => {
-    applyTheme(themeMode);
-    setResolvedDark(isDarkTheme(themeMode));
-    if (themeMode !== "system") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onSchemeChange = () => {
-      applyTheme("system");
-      setResolvedDark(isDarkTheme("system"));
+      if (appliedTheme.current === "system") setResolvedDark(applyTheme("system"));
     };
+    setResolvedDark(applyTheme(appliedTheme.current));
     media.addEventListener("change", onSchemeChange);
     return () => media.removeEventListener("change", onSchemeChange);
-  }, [themeMode]);
-
-  const selectTheme = useCallback((mode: ThemeMode) => {
-    setThemeMode(mode);
-    localStorage.setItem(themeKey, mode);
   }, []);
+
+  const selectTheme = useCallback((mode: ThemeMode, origin: MotionOrigin) => {
+    requestedTheme.current = mode;
+    const revealed = isDarkTheme(mode) !== (document.documentElement.dataset.theme === "dark");
+    motion.run("theme", revealed ? "theme" : undefined, () => {
+      appliedTheme.current = mode;
+      setResolvedDark(applyTheme(mode));
+      setThemeMode(mode);
+      localStorage.setItem(themeKey, mode);
+    }, undefined, origin);
+  }, [motion]);
 
   const pageRef = useRef(page); pageRef.current = page;
   const sessionRef = useRef(session); sessionRef.current = session;
+  const preparationRef = useRef(preparation); preparationRef.current = preparation;
+  const showPage = useCallback((next: Page, fromHash: boolean, change?: () => void) => {
+    const current = pageRef.current;
+    const hash = window.location.hash;
+    const fullScreen = current === "workspace" || current === "preparation" || next === "preparation";
+    const style = !loaded.current || next === current || next === "workspace" ? undefined : fullScreen ? "screen" : "page";
+    motion.run("navigation", style, (animated) => {
+      // History traversal can change the destination before hashchange is delivered.
+      if (window.location.hash !== hash) return;
+      change?.();
+      if (next !== pageRef.current) {
+        setTransitionedPage(next);
+        setPageMoving(animated);
+        setPage(next);
+      }
+      if (!fromHash && parseHash(window.location.hash) !== next) {
+        return () => window.history.pushState(null, "", "#/" + next);
+      }
+    }, () => setPageMoving(false));
+  }, [motion]);
+
   /* 浏览器侧 hash 变化（后退/前进/深链）：未知 hash 归一化；离开未交卷的工作区时吞掉后退并弹退出确认。 */
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHash(window.location.hash);
       if (!next) { window.location.replace("#/home"); return; }
-      if (next === pageRef.current) return;
-      if (pageRef.current === "workspace" && sessionRef.current && !sessionRef.current.result) {
+      if (next !== "workspace" && pageRef.current === "workspace" && sessionRef.current && !sessionRef.current.result) {
         setExitPromptToken((value) => value + 1);
         if (window.location.hash !== "#/workspace") window.location.hash = "#/workspace";
         return;
       }
-      setPage(next);
+      if (loaded.current && ((next === "workspace" && !sessionRef.current) || (next === "preparation" && !preparationRef.current))) {
+        window.location.replace("#/home");
+        return;
+      }
+      showPage(next, true);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  }, [showPage]);
 
   /* 会话守卫视图冷深链（#/workspace、#/preparation 无对应状态）：boot 完成仍无状态则归一回 home。 */
   useEffect(() => {
@@ -238,6 +278,8 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
           if (!activity || (!draft && !result)) {
             localStorage.removeItem(activeAttemptKey);
           } else {
+            motion.cancel();
+            setPageMoving(false);
             const restored = draft ?? {
               attemptId: saved!, activityId: activity.id, mode: result!.mode, answers: result!.answers,
               saveRevision: result!.saveRevision ?? 0, hintedQuestionIds: result!.hintedQuestionIds, startedAt: result!.startedAt, updatedAt: result!.updatedAt,
@@ -253,7 +295,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
       } catch (reason) { if (!cancelled) setError(errorMessage(reason)); }
     })();
     return () => { cancelled = true; };
-  }, [activeAttemptKey, bootToken]);
+  }, [activeAttemptKey, bootToken, motion]);
 
   useEffect(() => {
     if (!data || data.planProposal.status !== "generating" || data.planProposal.recoverable || busy) return;
@@ -307,31 +349,38 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     void import(/* @vite-ignore */ browserUrl).catch(() => undefined);
   }, [data?.plugins]);
 
-  const navigate = useCallback((next: Page, options?: { bypassExitGuard?: boolean }) => {
+  const navigate = useCallback((next: Page, options?: { bypassExitGuard?: boolean; change?: () => void }) => {
     /* 练习中通过侧栏离开时，和浏览器后退一样先弹退出确认；goHome 在用户确认后显式绕过。 */
     if (!options?.bypassExitGuard && pageRef.current === "workspace" && sessionRef.current && !sessionRef.current.result && next !== "workspace") {
       setExitPromptToken((value) => value + 1);
       return;
     }
-    setPage(next);
-    if (parseHash(window.location.hash) !== next) window.history.pushState(null, "", "#/" + next);
-  }, []);
+    showPage(next, false, options?.change);
+  }, [showPage]);
 
   const startActivity = useCallback(async (id: string, mode: ActivityMode = "practice", taskId?: string, reviewIds?: string[], questionIds?: string[]) => {
     const activity = data?.activities.find((item) => item.id === id);
     if (!activity) { setError("找不到练习材料，请刷新题库后重试。"); return; }
-    setWorkspaceReturnPage(page === "workspace" ? "home" : page);
-    setToast(""); setPreparation({ activity, mode, taskId, reviewIds, questionIds });
-    setCoachOpen(false); navigate("preparation");
+    navigate("preparation", { change: () => {
+      setWorkspaceReturnPage(page === "workspace" ? "home" : page);
+      setToast("");
+      setCompletedTask(undefined);
+      setPreparation({ activity, mode, taskId, reviewIds, questionIds });
+      setCoachOpen(false);
+    } });
     prefetchPlugin(activity.pluginId);
   }, [data, navigate, page, prefetchPlugin]);
 
   const startMock = useCallback(async (section: "reading" | "listening") => {
     const value = await perform(() => api.prepareMock(section));
     if (!value) return;
-    setWorkspaceReturnPage(page === "workspace" ? "mock" : page);
-    setToast(""); setPreparation({ activity: activitySummary(value.activity), mode: "mock" });
-    setCoachOpen(false); navigate("preparation");
+    navigate("preparation", { change: () => {
+      setWorkspaceReturnPage(page === "workspace" ? "mock" : page);
+      setToast("");
+      setCompletedTask(undefined);
+      setPreparation({ activity: activitySummary(value.activity), mode: "mock" });
+      setCoachOpen(false);
+    } });
     prefetchPlugin(value.activity.pluginId);
   }, [navigate, page, perform, prefetchPlugin]);
 
@@ -343,11 +392,15 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
       : api.startAttempt(activity.id, mode, taskId, reviewIds, questionIds));
     if (!value) return false;
     localStorage.setItem(activeAttemptKey, value.draft.attemptId);
-    setSession({ activity: value.activity, draft: value.draft });
-    setQuestionId(value.activity.questions[0]?.id ?? "");
-    setCoachOpen(false); setCoachLines([]); setPreparation(undefined); navigate("workspace");
+    navigate("workspace", { change: () => {
+      setSession({ activity: value.activity, draft: value.draft });
+      setQuestionId(value.activity.questions[0]?.id ?? "");
+      setCoachOpen(false);
+      setCoachLines([]);
+      setPreparation(undefined);
+    } });
     return true;
-  }, [navigate, preparation, perform]);
+  }, [activeAttemptKey, navigate, preparation, perform]);
 
   const startTask = useCallback((task: PlanTask) => startActivity(task.activityId, task.kind === "review" ? "review" : "practice", task.id, task.reviewQuestionIds, task.questionIds), [startActivity]);
 
@@ -366,6 +419,12 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     try {
       const result = (await api.submit(attemptId, answers, questionTimeSeconds)).result;
       localStorage.removeItem(activeAttemptKey);
+      const taskId = session.draft.taskId;
+      if (taskId) {
+        const date = taipeiToday();
+        const tasks = data?.plan.filter((task) => task.date === date && task.status !== "expired") ?? [];
+        setCompletedTask({ taskId, date, from: percent(tasks.filter((task) => task.status === "done").length, tasks.length) });
+      }
       setSession((current) => current ? { ...current, draft: { ...current.draft, answers, questionTimeSeconds }, result } : current);
       setCoachOpen(false); setToast("练习已保存：" + result.score + " / " + result.total + " 题答对。");
       // The attempt is already persisted; refresh the shelf in the background so the
@@ -374,7 +433,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
       return true;
     } catch (reason) { setError(errorMessage(reason)); return false; }
     finally { setBusy(false); setSubmitting(false); }
-  }, [refresh, session]);
+  }, [data, refresh, session]);
 
   const confirmCause = useCallback(async (attemptId: string, qid: string, tag: string, cause: string) => {
     const value = await perform(() => api.confirmCause(attemptId, qid, tag, cause), (updated) => {
@@ -389,11 +448,16 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     const value = await perform(() => api.resumeAttempt(attemptId));
     setPendingAttempt("");
     if (!value?.result || !value.activity) return;
-    setWorkspaceReturnPage("profile");
-    setSession({ activity: value.activity, draft: value.result, result: value.result });
-    setQuestionId(value.activity.questions[0]?.id ?? "");
-    setToast(""); setCoachOpen(false); setCoachLines([]); navigate("workspace");
-  }, [navigate, perform, applyData]);
+    const { activity, result } = value;
+    navigate("workspace", { change: () => {
+      setWorkspaceReturnPage("profile");
+      setSession({ activity, draft: result, result });
+      setQuestionId(activity.questions[0]?.id ?? "");
+      setToast("");
+      setCoachOpen(false);
+      setCoachLines([]);
+    } });
+  }, [navigate, perform]);
 
   const confirmPlanProposal = useCallback(async (id: string) => {
     await perform(() => api.confirmPlanProposal(id), (updated) => {
@@ -434,12 +498,20 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     finally { coachSending.current = false; setCoachLoading(false); }
   }, [data?.aiConfigured, questionId, session]);
 
+  const consumeCompletedTask = useCallback((consumed: CompletedTask) => {
+    setCompletedTask((current) => current === consumed ? undefined : current);
+  }, []);
+
   const goHome = useCallback(() => {
     if (session?.result) localStorage.removeItem(activeAttemptKey);
-    setSession(undefined);
-    setCoachOpen(false);
-    setError("");
-    navigate(workspaceReturnPage === "workspace" ? "home" : workspaceReturnPage, { bypassExitGuard: true });
+    navigate(workspaceReturnPage === "workspace" ? "home" : workspaceReturnPage, {
+      bypassExitGuard: true,
+      change: () => {
+        setSession(undefined);
+        setCoachOpen(false);
+        setError("");
+      },
+    });
     void refresh().catch((reason) => setError(errorMessage(reason)));
   }, [activeAttemptKey, navigate, refresh, session?.result, workspaceReturnPage]);
 
@@ -457,7 +529,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     <p className="loading-caption" role="status">{error || "正在打开你的学习空间…"}</p>
     {error && <button className="button button-outline button-small" onClick={() => { setError(""); setBootToken((value) => value + 1); }}>重新加载</button>}
   </div>;
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
+  const today = taipeiToday();
   const todayTasks = data.plan.filter((task) => task.date === today && task.status !== "expired");
   const currentQuestion = session?.activity.questions.find((item) => item.id === questionId) ?? session?.activity.questions[0];
 
@@ -476,41 +548,45 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
         <button className="rail-collapse" type="button" aria-label="收起侧边栏" title="收起侧边栏" onClick={toggleRail}><Icon name="panel-left" size={17} /></button>
       </div>
       <nav className="nav-list nav-primary" aria-label="今日学习">
-        <NavButton item={todayNav} active={page === "home"} badge={todayTasks.length ? `${todayTasks.filter((task) => task.status === "done").length}/${todayTasks.length}` : undefined} onClick={() => { navigate("home"); setCoachOpen(false); }} />
+        <NavButton item={todayNav} active={page === "home"} badge={todayTasks.length ? `${todayTasks.filter((task) => task.status === "done").length}/${todayTasks.length}` : undefined} onClick={() => navigate("home", { change: () => setCoachOpen(false) })} />
       </nav>
       {navGroups.map((group) => <div className="nav-group" key={group.id}>
         <p className="nav-group-label" id={"nav-group-" + group.id}>{group.label}</p>
         <nav className="nav-list" aria-labelledby={"nav-group-" + group.id}>
-          {group.items.map((item) => <NavButton key={item.page} item={item} active={page === item.page} badge={item.page === "review" && data.dueReviews > 0 ? (data.dueReviews > 9 ? "9+" : String(data.dueReviews)) : undefined} onClick={() => { navigate(item.page); setCoachOpen(false); }} />)}
+          {group.items.map((item) => <NavButton key={item.page} item={item} active={page === item.page} badge={item.page === "review" && data.dueReviews > 0 ? (data.dueReviews > 9 ? "9+" : String(data.dueReviews)) : undefined} onClick={() => navigate(item.page, { change: () => setCoachOpen(false) })} />)}
         </nav>
       </div>)}
       <div className="rail-account">
         <AccountAvatar account={account} className="rail-avatar" />
         <span className="rail-account-copy" title={account.username}><strong>{account.username}</strong></span>
-        <button className="rail-theme" type="button" aria-label={resolvedDark ? "切换到浅色外观" : "切换到深色外观"} title={resolvedDark ? "切换到浅色外观" : "切换到深色外观"} onClick={() => selectTheme(resolvedDark ? "light" : "dark")}><Icon name={resolvedDark ? "sun" : "moon"} size={15} /></button>
+        <button className="rail-theme" type="button" aria-label={resolvedDark ? "切换到浅色外观" : "切换到深色外观"} title={resolvedDark ? "切换到浅色外观" : "切换到深色外观"} onClick={(event) => selectTheme(isDarkTheme(requestedTheme.current) ? "light" : "dark", buttonOrigin(event))}><Icon name={resolvedDark ? "sun" : "moon"} size={15} /></button>
         <button className="rail-logout" type="button" aria-label="退出登录" title="退出登录" onClick={() => void logout()}><Icon name="logout" size={15} /></button>
       </div>
     </aside>
-    <main className="page-main" key={page}>
+    <main className="page-main" key={page} data-transitioned={transitionedPage === page ? "" : undefined}>
       {railHidden && <div className="rail-toolbar"><button className="rail-expand" type="button" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleRail}><Icon name="menu" size={18} /></button></div>}
-      {page === "home" && <HomePage data={data} today={today} tasks={todayTasks} onPage={navigate} onTask={startTask} onActivity={(id) => void startActivity(id)} onLock={(task) => void perform(() => api.updatePlan(task.id, { locked: !task.locked }), (updated) => { applyData(updated); setToast(task.locked ? "已解除任务锁定，重新规划时可调整。" : "已锁定任务，重新规划时会保留。"); })} onAttempt={(id) => void openAttempt(id)} pendingAttempt={pendingAttempt} onSetup={() => { navigate("profile"); window.scrollTo({ top: 0, behavior: "instant" }); }} busy={busy} onConfirmProposal={confirmPlanProposal} onDismissProposal={dismissPlanProposal} onRetryProposal={retryPlanProposal} />}
+      {page === "home" && <HomePage data={data} today={today} tasks={todayTasks} completedTask={completedTask} pageMoving={pageMoving} onCompletion={consumeCompletedTask} onPage={navigate} onTask={startTask} onActivity={(id) => void startActivity(id)} onLock={(task) => void perform(() => api.updatePlan(task.id, { locked: !task.locked }), (updated) => { applyData(updated); setToast(task.locked ? "已解除任务锁定，重新规划时可调整。" : "已锁定任务，重新规划时会保留。"); })} onAttempt={(id) => void openAttempt(id)} pendingAttempt={pendingAttempt} onSetup={() => { navigate("profile"); window.scrollTo({ top: 0, behavior: "instant" }); }} busy={busy} onConfirmProposal={confirmPlanProposal} onDismissProposal={dismissPlanProposal} onRetryProposal={retryPlanProposal} />}
       {(page === "reading" || page === "listening") && <LibraryPage section={page} data={data} onStart={(id) => void startActivity(id)} />}
       {page === "speaking" && <SpeakingPage />}
       {page === "mock" && <MockPage data={data} onStart={(section) => void startMock(section)} busy={busy} />}
       {page === "review" && <ReviewPage data={data} onStart={(id, ids) => void startActivity(id, "review", undefined, ids)} />}
       {page === "profile" && <ProfilePage data={data} onAttempt={(id) => void openAttempt(id)} busy={busy} error={error} onSave={saveProfile} pendingAttempt={pendingAttempt} />}
       {page === "settings" && <SettingsPage account={account} onAvatarChange={onAvatarChange} onLogout={() => void logout()} themeMode={themeMode} onThemeChange={selectTheme} />}
-      {page === "preparation" && preparation && <ExamPreparation key={preparation.activity.id} preparation={preparation} busy={busy} onBack={() => { setPreparation(undefined); navigate(workspaceReturnPage); setError(""); }} onStart={launchPreparation} />}
+      {page === "preparation" && preparation && <ExamPreparation key={preparation.activity.id} preparation={preparation} busy={busy} onBack={() => navigate(workspaceReturnPage, { change: () => { setPreparation(undefined); setError(""); } })} onStart={launchPreparation} />}
       {page === "workspace" && session && <WorkspacePage activeAttemptKey={activeAttemptKey} session={session} plugin={data.plugins.find((item) => item.section === session.activity.pluginId)} skillLabels={data.skillLabels} busy={busy} submitting={submitting} error={error} onBack={goHome} onAnswer={(answers) => setSession((current) => current ? { ...current, draft: { ...current.draft, answers } } : current)} onQuestion={setQuestionId} onSubmit={submit} onCoach={() => { setCoachOpen(true); void loadHistory(); }} onCause={(qid, tag, cause) => confirmCause(session.draft.attemptId, qid, tag, cause)} onAudioInterrupted={(reason) => { if (session.draft.mode === "mock") setSession((current) => current ? { ...current, draft: { ...current.draft, interruption: reason } } : current); }} exitPromptToken={exitPromptToken} />}
     </main>
 
     {coachOpen && session && currentQuestion && <CoachDrawer activity={session.activity} question={currentQuestion} draft={session.draft} result={session.result} data={data} lines={coachLines} loading={coachLoading} error={coachError} failedMessage={failedMessage} onClose={() => setCoachOpen(false)} onSend={sendCoach} onRetry={() => failedMessage && void sendCoach(failedMessage)} />}
-    {error && <div className="toast-region" aria-live="polite"><div className="toast" role="alert"><Icon name="close" size={16} />{error}<button className="button button-outline button-small" disabled={busy} onClick={() => void perform(() => api.bootstrap(), applyData)}>核对状态</button><button className="icon-button" aria-label="关闭提示" onClick={() => setError("")}><Icon name="close" size={15} /></button></div></div>}
-    {!error && toast && <div className="toast-region" aria-live="polite"><div className="toast" role="status"><Icon name="sparkle" size={16} />{toast}</div></div>}
+    {notice.message && <div className="toast-region" aria-live="polite">
+      <div key={JSON.stringify(notice.message)} className={"toast" + (notice.leaving ? " is-leaving" : "")} role={notice.message.error ? "alert" : "status"} inert={notice.leaving} onAnimationEnd={(event) => { if (event.animationName === "toast-out") notice.finish(); }}>
+        <Icon name={notice.message.error ? "close" : "sparkle"} size={16} />{notice.message.text}
+        {notice.message.error && <><button className="button button-outline button-small" disabled={busy} onClick={() => void perform(() => api.bootstrap(), applyData)}>核对状态</button><button className="icon-button" aria-label="关闭提示" onClick={() => setError("")}><Icon name="close" size={15} /></button></>}
+      </div>
+    </div>}
     {showScrollTop && !coachOpen && page !== "workspace" && page !== "preparation" && (
       <button
         type="button"
-        className={"scroll-top-button" + (error || toast ? " has-toast" : "")}
+        className={"scroll-top-button" + (notice.message ? " has-toast" : "")}
         aria-label="回到顶部"
         title="回到顶部"
         onClick={() => window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}
@@ -523,17 +599,19 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
 }
 
 function NavButton({ item, active, onClick, badge }: { item: NavItem; active: boolean; onClick: () => void; badge?: string }) {
+  const [display, setDisplay] = useState({ badge, changed: false });
+  if (badge !== display.badge) setDisplay({ badge, changed: true });
   return <button className={"nav-button" + (active ? " active" : "")} data-tone={item.tone} aria-label={item.label} title={item.label} onClick={onClick} aria-current={active ? "page" : undefined}>
     <span className="nav-tile" aria-hidden="true"><Icon name={item.icon} size={16} /></span>
     <span className="nav-copy">{item.label}</span>
-    {badge && <span className={"nav-badge " + (item.page === "home" ? "nav-badge-progress" : "nav-badge-count")}>{badge}</span>}
+    {badge && <span className={"nav-badge " + (item.page === "home" ? "nav-badge-progress" : "nav-badge-count")}><span key={badge} className={display.changed ? "nav-badge-change" : undefined}>{badge}</span></span>}
   </button>;
 }
 function PageHeader({ title, eyebrow, subtitle, actions }: { title: string; eyebrow?: string; subtitle?: string; actions?: ReactNode }) {
   return <header className="page-title-row"><div>{eyebrow && <p className="page-eyebrow" lang="en" translate="no">{eyebrow}</p>}<h1>{title}</h1>{subtitle && <p className="page-subtitle">{subtitle}</p>}</div>{actions && <div className="page-actions">{actions}</div>}</header>;
 }
-function HomePage({ data, today, tasks, onPage, onTask, onActivity, onLock, onAttempt, pendingAttempt, onSetup, busy, onConfirmProposal, onDismissProposal, onRetryProposal }: {
-  data: BootstrapData; today: string; tasks: PlanTask[]; onPage: (page: Page) => void; onTask: (task: PlanTask) => void; onActivity: (id: string) => void;
+function HomePage({ data, today, tasks, completedTask, pageMoving, onCompletion, onPage, onTask, onActivity, onLock, onAttempt, pendingAttempt, onSetup, busy, onConfirmProposal, onDismissProposal, onRetryProposal }: {
+  data: BootstrapData; today: string; tasks: PlanTask[]; completedTask?: CompletedTask; pageMoving: boolean; onCompletion: (completion: CompletedTask) => void; onPage: (page: Page) => void; onTask: (task: PlanTask) => void; onActivity: (id: string) => void;
   onLock: (task: PlanTask) => void; onAttempt: (id: string) => void; pendingAttempt: string; onSetup: () => void; busy: boolean;
   onConfirmProposal: (id: string) => void; onDismissProposal: (id: string) => void; onRetryProposal: () => void;
 }) {
@@ -548,46 +626,31 @@ function HomePage({ data, today, tasks, onPage, onTask, onActivity, onLock, onAt
   const donePercent = planned ? Math.round(complete / planned * 100) : 0;
   const plannedMinutes = tasks.reduce((sum, task) => sum + task.minutes, 0);
   const nextTask = tasks.find((task) => task.status !== "done");
+  const allDone = planned > 0 && !nextTask;
+  const completion = completedTask?.date === today && tasks.some((task) => task.id === completedTask.taskId && task.status === "done") ? completedTask : undefined;
+  const { root, feedback, pendingProgress } = useCompletionFeedback(completion, nextTask?.id, pageMoving, onCompletion);
   const startToday = () => nextTask ? onTask(nextTask) : firstReading ? onActivity(firstReading.id) : onPage("reading");
-  return <div className="page-content">
+  return <div ref={root} className="page-content">
     <PageHeader eyebrow="Today" title="今日学习" actions={<span className="mode-pill"><Icon name="time" size={14} />{monthDay(today)}</span>} />
     <section className="hero-card">
       <div>
         <p className="hero-kicker"><Icon name="sparkle" size={14} />今天的学习节奏</p>
-        <h2>{planned ? "今天安排了 " + planned + " 项练习" : data.planProposal.status === "generating" ? "AI 正在整理今天的计划" : "今天还没有计划"}</h2>
+        <h2>{allDone ? "今天的计划已完成" : planned ? "今天安排了 " + planned + " 项练习" : data.planProposal.status === "generating" ? "AI 正在整理今天的计划" : "今天还没有计划"}</h2>
         <p className="hero-note">{planned ? "预计 " + plannedMinutes + " 分钟，已完成 " + complete + " 项。新证据会用于明天的规划。" : "今天先从一份短练习开始，明天的计划会结合这次的记录。"}</p>
         <div className="hero-actions">
-          <button className="button button-primary" onClick={startToday}>{planned ? (complete ? "继续今天的练习" : "开始今日练习") : "开始阅读练习"} <Icon name="arrow" size={15} /></button>
+          <button className="button button-primary" onClick={startToday}>{allDone ? (firstReading ? "加练一份阅读" : "浏览阅读题库") : planned ? (complete ? "继续今天的练习" : "开始今日练习") : "开始阅读练习"} <Icon name="arrow" size={15} /></button>
           <button className="button button-outline" onClick={() => onPage("mock")}>完整模考</button>
         </div>
       </div>
-      <div className="hero-progress">
-        <div className="hero-ring">
-          <svg viewBox="0 0 96 96" aria-hidden="true">
-            <circle className="hero-ring-track" cx="48" cy="48" r="41" />
-            <circle
-              className="hero-ring-value"
-              cx="48"
-              cy="48"
-              r="41"
-              pathLength={100}
-              strokeDasharray="100"
-              strokeDashoffset={100 - donePercent}
-              strokeOpacity={donePercent > 0 ? 1 : 0}
-            />
-          </svg>
-          <strong>{donePercent}%</strong>
-        </div>
-        <small>{complete} / {planned} 已完成</small>
-      </div>
+      <HomeProgress complete={complete} total={planned} target={donePercent} pending={pendingProgress} animation={feedback?.progress} />
     </section>
     <div className="home-body">
       <div className="home-main">
     <div className="quick-links"><button className="quick-link" onClick={() => onPage("listening")}><span className="icon-tile md tone-listening"><Icon name="headphones" /></span><span><strong>听力练习</strong><small>听取日期、地点与细节</small></span><Icon name="arrow" size={16} /></button><button className="quick-link" onClick={() => onPage("reading")}><span className="icon-tile md tone-reading"><Icon name="book" /></span><span><strong>阅读练习</strong><small>定位依据与同义改写</small></span><Icon name="arrow" size={16} /></button><button className="quick-link" onClick={() => onPage("speaking")}><span className="icon-tile md tone-speaking"><Icon name="mic" /></span><span><strong>口语练习</strong><small>和 AI 考官实时对话</small></span><Icon name="arrow" size={16} /></button></div>
     {!data.profile.setupComplete && <section className="setup-message"><strong>先定一个适合自己的节奏</strong>告诉我目标分数、考试日期和每天能投入的时间，我会据此安排今天的练习。<div style={{ marginTop: 10 }}><button className="button button-outline button-small" onClick={onSetup}>设置学习目标 <Icon name="arrow" size={14} /></button></div></section>}
-    <PlanProposalPanel proposal={data.planProposal} currentPlan={data.plan} today={today} dailyMinutes={data.profile.dailyMinutes} skillLabels={data.skillLabels} hasPlan={data.plan.some((task) => task.status !== "expired")} busy={busy} onConfirm={onConfirmProposal} onDismiss={onDismissProposal} onRetry={onRetryProposal} />
+    <PlanProposalPanel quiet={Boolean(completion || feedback)} proposal={data.planProposal} currentPlan={data.plan} today={today} dailyMinutes={data.profile.dailyMinutes} skillLabels={data.skillLabels} hasPlan={data.plan.some((task) => task.status !== "expired")} busy={busy} onConfirm={onConfirmProposal} onDismiss={onDismissProposal} onRetry={onRetryProposal} />
     <div className="section-heading"><h2>今天的任务 <span className="small-count">{complete}/{tasks.length} 已完成</span></h2><div className="inline-actions"><button className="text-action" onClick={() => onPage("mock")}>查看完整模考 <Icon name="arrow" size={14} /></button></div></div>
-    <div className="task-list">{tasks.length ? tasks.map((task, index) => <TaskRow key={task.id} task={task} index={index} onStart={() => onTask(task)} onLock={() => onLock(task)} busy={busy} skillLabels={data.skillLabels} />) :
+    <div className="task-list">{tasks.length ? tasks.map((task, index) => <TaskRow key={task.id} task={task} index={index} featured={task.id === nextTask?.id} celebrating={task.id === feedback?.taskId} waiting={pendingProgress !== undefined && task.id === nextTask?.id} arriving={task.id === feedback?.nextTaskId} onStart={() => onTask(task)} onLock={() => onLock(task)} busy={busy} skillLabels={data.skillLabels} />) :
       <div className="empty-callout"><Icon name="sparkle" /><div className="empty-callout-copy"><strong>{emptyTitle}</strong><p>{emptyNote}</p></div><div className="empty-callout-actions"><button className="button button-outline button-small" onClick={() => onPage("reading")}>去题库选题 <Icon name="arrow" size={14} /></button></div></div>}</div>
     <div className="home-lower">
       <section className="home-lower-block"><h2>最近的听读记录</h2>
@@ -615,20 +678,24 @@ function HomePage({ data, today, tasks, onPage, onTask, onActivity, onLock, onAt
     </div>
   </div>;
 }
-function PlanProposalPanel({ proposal, currentPlan, today, dailyMinutes, skillLabels, hasPlan, busy, onConfirm, onDismiss, onRetry }: {
-  proposal: BootstrapData["planProposal"]; currentPlan: PlanTask[]; today: string; dailyMinutes: number; skillLabels: Record<string, string>; hasPlan: boolean; busy: boolean; onConfirm: (id: string) => void; onDismiss: (id: string) => void; onRetry: () => void;
+function PlanProposalPanel({ quiet, proposal, currentPlan, today, dailyMinutes, skillLabels, hasPlan, busy, onConfirm, onDismiss, onRetry }: {
+  quiet: boolean; proposal: BootstrapData["planProposal"]; currentPlan: PlanTask[]; today: string; dailyMinutes: number; skillLabels: Record<string, string>; hasPlan: boolean; busy: boolean; onConfirm: (id: string) => void; onDismiss: (id: string) => void; onRetry: () => void;
 }) {
+  const [appearance, setAppearance] = useState({ id: proposal.id, status: proposal.status, entering: false });
+  if (appearance.id !== proposal.id || appearance.status !== proposal.status) {
+    setAppearance({ id: proposal.id, status: proposal.status, entering: proposal.status === "ready" && !quiet });
+  } else if (quiet && appearance.entering) setAppearance({ ...appearance, entering: false });
   if (proposal.status === "idle" || proposal.status === "confirmed" || proposal.status === "dismissed") return null;
   return <section className={"plan-proposal " + (proposal.status === "failed" ? "plan-proposal-error" : "")} aria-live="polite">
-    {proposal.status === "generating" && <><strong><Icon name="sparkle" size={16} />{proposal.recoverable ? "计划生成可能已中断" : "AI 正在整理个性化计划"}</strong><p>{proposal.recoverable ? "等待时间较长，你可以手动恢复规划。已有计划仍然保留。" : "你可以继续学习；完成后会在这里显示调整建议。"}</p>{proposal.recoverable && <button className="button button-outline button-small" onClick={onRetry} disabled={busy}>恢复规划</button>}</>}
+    {proposal.status === "generating" && <><strong><span key={proposal.id} className={proposal.recoverable ? undefined : "proposal-generating"}><Icon name="sparkle" size={16} /></span>{proposal.recoverable ? "计划生成可能已中断" : "AI 正在整理个性化计划"}</strong><p>{proposal.recoverable ? "等待时间较长，你可以手动恢复规划。已有计划仍然保留。" : "你可以继续学习；完成后会在这里显示调整建议。"}</p>{proposal.recoverable && <button className="button button-outline button-small" onClick={onRetry} disabled={busy}>恢复规划</button>}</>}
     {proposal.status === "failed" && <><strong><Icon name="close" size={16} />暂时无法生成新计划</strong><p>{proposal.error ?? "AI 规划暂不可用，请稍后重试。"} {hasPlan ? "当前已确认的计划仍然保留。" : "你可以先自主练习，之后再重试生成计划。"}</p><button className="button button-outline button-small" onClick={onRetry} disabled={busy}>重试规划</button></>}
-    {proposal.status === "ready" && <>
+    {proposal.status === "ready" && <div className={"proposal-content" + (appearance.entering ? " is-entering" : "")}>
       <strong><Icon name="sparkle" size={16} />AI 学习计划建议</strong>
       <p>先查看今天的小题组、预计用时和训练重点。确认后今天的计划固定；本日新产生的学习证据会用于明日规划。</p>
       <ProposalSchedule proposal={proposal} currentPlan={currentPlan} today={today} dailyMinutes={dailyMinutes} skillLabels={skillLabels} />
       {proposal.changes.length > 0 && <p className="plan-change-summary">相较当前计划：新增 {proposal.changes.filter((item) => item.kind === "added").length} 项 · 调整 {proposal.changes.filter((item) => item.kind === "updated").length} 项 · 移除 {proposal.changes.filter((item) => item.kind === "removed").length} 项</p>}
       <div className="plan-proposal-actions"><button className="button button-primary button-small" onClick={() => proposal.id && onConfirm(proposal.id)} disabled={busy || !proposal.id}>{busy ? "处理中…" : proposal.changes.length ? "确认并应用今天的计划" : "确认今天的计划"}</button><button className="button button-outline button-small" onClick={() => proposal.id && onDismiss(proposal.id)} disabled={busy || !proposal.id}>暂不应用</button></div>
-    </>}
+    </div>}
   </section>;
 }
 function ProposalSchedule({ proposal, currentPlan, today, dailyMinutes, skillLabels }: { proposal: BootstrapData["planProposal"]; currentPlan: PlanTask[]; today: string; dailyMinutes: number; skillLabels: Record<string, string> }) {
@@ -638,13 +705,12 @@ function ProposalSchedule({ proposal, currentPlan, today, dailyMinutes, skillLab
   const minutes = tasks.reduce((sum, task) => sum + task.minutes, 0);
   return <div className="proposal-schedule"><section className="proposal-day">
     <h3>{new Date(today + "T12:00:00").toLocaleDateString("zh-CN", { month: "numeric", day: "numeric", weekday: "long" })}<span>{minutes} / {dailyMinutes} 分钟（含保留任务）</span></h3>
-    {tasks.length ? <ol>{tasks.map((task) => <li key={task.id}><div><strong>{task.title}{task.locked || task.status === "done" ? " · 保留" : ""}</strong><span>{task.pluginId === "reading" ? "阅读" : "听力"} · {task.kind === "review" ? "错题复习" : task.kind === "diagnostic" ? "基线练习" : "专项练习"} · {task.questionIds?.length ?? 0} 道题 · {task.minutes} 分钟{task.focusSkillTag ? " · " + skillName(skillLabels, task.focusSkillTag) : ""}</span><p>{task.reason}</p></div></li>)}</ol> : <p className="proposal-rest">今天暂时没有候选任务，可以从题库自主练习。</p>}
+    {tasks.length ? <ol>{tasks.map((task, index) => <li key={task.id} style={{ "--row-order": Math.min(index, 2) } as CSSProperties}><div><strong>{task.title}{task.locked || task.status === "done" ? " · 保留" : ""}</strong><span>{task.pluginId === "reading" ? "阅读" : "听力"} · {task.kind === "review" ? "错题复习" : task.kind === "diagnostic" ? "基线练习" : "专项练习"} · {task.questionIds?.length ?? 0} 道题 · {task.minutes} 分钟{task.focusSkillTag ? " · " + skillName(skillLabels, task.focusSkillTag) : ""}</span><p>{task.reason}</p></div></li>)}</ol> : <p className="proposal-rest">今天暂时没有候选任务，可以从题库自主练习。</p>}
   </section></div>;
 }
-function TaskRow({ task, index, onStart, onLock, busy, skillLabels }: { task: PlanTask; index: number; onStart: () => void; onLock: () => void; busy: boolean; skillLabels: Record<string, string> }) {
+function TaskRow({ task, index, featured, celebrating, waiting, arriving, onStart, onLock, busy, skillLabels }: { task: PlanTask; index: number; featured: boolean; celebrating: boolean; waiting: boolean; arriving: boolean; onStart: () => void; onLock: () => void; busy: boolean; skillLabels: Record<string, string> }) {
   const date = new Date(task.date + "T12:00:00").toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-  const featured = index === 0 && task.status !== "done";
-  return <article className={"task-row" + (featured ? " featured" : "")}><span className="task-index">{String(index + 1).padStart(2, "0")}</span><div className="task-copy"><strong>{task.title}{featured && <span className="task-next-badge">下一步</span>}</strong><p>{task.reason}</p><span className="task-focus">{task.questionIds?.length ?? 0} 道题{task.questionKind ? " · " + (task.questionKind === "choice" ? "选择题" : task.questionKind === "tfng" ? "判断题" : "填空题") : ""}{task.focusSkillTag ? " · " + skillName(skillLabels, task.focusSkillTag) : ""}</span></div><span className="task-time">{date} · {task.minutes} 分钟</span><div className="task-controls">{task.status === "done" ? <span className="completion-status"><Icon name="circle-check" size={14} />已完成</span> : <><button className={"task-lock" + (task.locked ? " is-locked" : "")} title={task.locked ? "已锁定（点击解除）" : "锁定任务"} aria-label={task.locked ? "解除锁定" : "锁定任务"} aria-pressed={task.locked} onClick={onLock} disabled={busy}><Icon name={task.locked ? "lock" : "unlock"} size={16} /></button><button className={"button " + (index === 0 ? "button-primary" : "button-outline") + " button-small"} onClick={onStart} disabled={busy}>{task.kind === "review" ? "开始复习" : "开始练习"} <Icon name="arrow" size={14} /></button></>}</div></article>;
+  return <article data-task-id={task.id} className={"task-row" + (featured ? " featured" : "") + (celebrating ? " is-celebrating" : "")}><span className="task-index">{String(index + 1).padStart(2, "0")}</span><div className="task-copy"><strong>{task.title}{featured && <span className={"task-next-badge" + (waiting ? " is-waiting" : arriving ? " is-arriving" : "")}><span>下一步</span></span>}</strong><p>{task.reason}</p><span className="task-focus">{task.questionIds?.length ?? 0} 道题{task.questionKind ? " · " + (task.questionKind === "choice" ? "选择题" : task.questionKind === "tfng" ? "判断题" : "填空题") : ""}{task.focusSkillTag ? " · " + skillName(skillLabels, task.focusSkillTag) : ""}</span></div><span className="task-time">{date} · {task.minutes} 分钟</span><div className="task-controls">{task.status === "done" ? <span className="completion-status"><Icon name="circle-check" size={14} />已完成</span> : <><button className={"task-lock" + (task.locked ? " is-locked" : "")} title={task.locked ? "已锁定（点击解除）" : "锁定任务"} aria-label={task.locked ? "解除锁定" : "锁定任务"} aria-pressed={task.locked} onClick={onLock} disabled={busy}><Icon name={task.locked ? "lock" : "unlock"} size={16} /></button><button className={"button " + (featured ? "button-primary" : "button-outline") + " button-small"} onClick={onStart} disabled={busy}>{task.kind === "review" ? "开始复习" : "开始练习"} <Icon name="arrow" size={14} /></button></>}</div></article>;
 }
 function MockPage({ data, onStart, busy }: { data: BootstrapData; onStart: (section: "reading" | "listening") => void; busy: boolean }) {
   return <div className="page-content"><PageHeader eyebrow="Mock test" title="完整模考" subtitle="从现有题库组合完整试卷，按真实机考方式练习。听力与学术阅读分别进行。" />
@@ -667,70 +733,62 @@ function LibraryPage({ section, data, onStart }: { section: "reading" | "listeni
   const [limit, setLimit] = useState(20);
   useEffect(() => { setLimit(20); setPart(0); }, [section]);
   useEffect(() => setLimit(20), [query, level, part]);
-  const partCounts = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const item of activities) if (item.part) counts.set(item.part, (counts.get(item.part) ?? 0) + 1);
-    return counts;
-  }, [activities]);
-  const levelCounts = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const item of activities) counts.set(item.difficulty, (counts.get(item.difficulty) ?? 0) + 1);
-    return counts;
-  }, [activities]);
+  const levels = useMemo(() => new Set(activities.map((item) => item.difficulty)), [activities]);
   const filtering = part !== 0 || level !== 0 || query.trim() !== "";
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return activities.filter((item) => (level === 0 || item.difficulty === level) && (part === 0 || item.part === part) && (!keyword || item.title.toLowerCase().includes(keyword) || item.description.toLowerCase().includes(keyword)));
   }, [activities, level, part, query]);
   const visible = filtered.slice(0, limit);
-  const title = section === "reading" ? "阅读练习" : "听力练习";
-  const description = section === "reading" ? "从短篇文章开始，练习定位证据、识别改写和判断题逻辑。" : "听一段材料，再从日期、地点和具体细节里寻找答案。";
-  return <div className="page-content">
-    <PageHeader eyebrow={section === "reading" ? "Reading · Library" : "Listening · Library"} title={title} subtitle={description} />
-    <div className="library-page">
-      <div className="library-toolbar">
-        <label className="search-field">
-          <Icon name="search" size={17} />
-          <input ref={searchInputRef} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索练习标题或关键词" aria-label="搜索练习" />
-          {query && <button type="button" className="search-clear" aria-label="清空搜索" title="清空搜索" onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}><Icon name="close" size={13} /></button>}
-        </label>
-        <span className="library-count">{filtered.length} 份练习</span>
-        {filtering && <div className="active-filters" aria-label="当前筛选条件">
-          {part !== 0 && <button type="button" className="filter-chip" onClick={() => setPart(0)}><span>分段：{partLabel[section][part]}</span><Icon name="close" size={12} /></button>}
-          {level !== 0 && <button type="button" className="filter-chip" onClick={() => setLevel(0)}><span>难度：{difficultyLabel[level]}</span><Icon name="close" size={12} /></button>}
-          {query.trim() !== "" && <button type="button" className="filter-chip" onClick={() => setQuery("")}><span>搜索：{query.trim()}</span><Icon name="close" size={12} /></button>}
-          <button type="button" className="text-action" onClick={() => { setPart(0); setLevel(0); setQuery(""); }}>全部清除</button>
-        </div>}
+  const resetFilters = () => { setPart(0); setLevel(0); setQuery(""); searchInputRef.current?.focus(); };
+  return <div className="page-content library-page">
+    <header className="library-heading">
+      <span className={"icon-tile md tone-" + section}><Icon name={section === "reading" ? "book" : "headphones"} size={19} /></span>
+      <h1>{sectionLabel[section]}练习</h1>
+    </header>
+    <div className="library-toolbar">
+      <div className="search-field">
+        <Icon name="search" size={17} />
+        <input ref={searchInputRef} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索练习标题或关键词" aria-label="搜索练习" />
+        {query && <button type="button" className="search-clear" aria-label="清空搜索" title="清空搜索" onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}><Icon name="close" size={13} /></button>}
       </div>
-      <aside className="library-side">
-        <section className="side-card library-filter-card">
-          <div className="filter-group">
-            <h3>分段</h3>
-            <ul className="filter-list" role="group" aria-label="按考试分段筛选">
-              <li><button aria-pressed={part === 0} onClick={() => setPart(0)}>全部<span>{activities.length}</span></button></li>
-              {partOptions(section).map((value) => <li key={value}><button aria-pressed={part === value} onClick={() => setPart(value)}>{partLabel[section][value]}<span>{partCounts.get(value) ?? 0}</span></button></li>)}
-            </ul>
-          </div>
-          <div className="filter-group">
-            <h3>难度</h3>
-            <ul className="filter-list" role="group" aria-label="按难度筛选">
-              <li><button aria-pressed={level === 0} onClick={() => setLevel(0)}>全部<span>{activities.length}</span></button></li>
-              {([1, 2, 3] as const).filter((value) => (levelCounts.get(value) ?? 0) > 0).map((value) => <li key={value}><button aria-pressed={level === value} onClick={() => setLevel(value)}>{difficultyLabel[value]}<span>{levelCounts.get(value) ?? 0}</span></button></li>)}
-            </ul>
-          </div>
-        </section>
-        {filtering && <button className="text-action" onClick={() => { setPart(0); setLevel(0); setQuery(""); }}>清除筛选 <Icon name="close" size={13} /></button>}
-      </aside>
-      <div className="library-main">
-        {!activities.length ? <div className="empty-state"><Icon name="file" /><h2>暂时没有可用的{sectionLabel[section]}练习</h2><p>新的练习内容准备好后会显示在这里。</p></div>
-          : !filtered.length ? <div className="empty-state"><Icon name="search" /><h2>没有匹配的练习</h2><p>换个关键词，或把「{part === 0 ? "全部分段" : partLabel[section][part]}」与难度筛选切回「全部」。</p></div>
-          : <>
-            <div className="library-head" aria-hidden="true"><span /><span>练习</span><span>分段</span><span>用时</span><span>题数</span><span>难度</span><span /></div>
-            <div className={"library-list section-" + section}>{visible.map((item) => <article className="library-row" key={item.id}><span className={"icon-tile md tone-" + (section === "reading" ? "reading" : "listening")}><Icon name={section === "reading" ? "book" : "headphones"} size={17} /></span><div className="library-body"><h2 className="library-title"><span className="library-title-text" title={item.title}>{item.title}</span>{item.sample && <span className="sample-chip">原创演示</span>}</h2><p className="library-desc" title={item.description}>{item.description || "练习材料"}</p></div><span className="library-cell">{item.part ? partLabel[section][item.part] : ""}</span><span className="library-cell">{item.minutes} 分钟</span><span className="library-cell">{item.questionCount} 题</span><span className="library-cell">{difficultyLabel[item.difficulty]}</span><button className="library-open" onClick={() => onStart(item.id)} aria-label={"开始练习：" + item.title} title="开始练习"><Icon name="arrow" size={16} /></button></article>)}</div>
-            {filtered.length > limit && <div className="load-more"><button className="button button-soft" onClick={() => setLimit((value) => value + 20)}>加载更多（还有 {filtered.length - limit} 份）</button></div>}
-          </>}
+      <div className="library-select">
+        <select aria-label="按考试分段筛选" value={part} data-active={part !== 0 ? "" : undefined} onChange={(event) => setPart(Number(event.target.value) as typeof part)}>
+          <option value={0}>全部分段</option>
+          {partOptions(section).map((value) => <option key={value} value={value}>{partLabel[section][value]}</option>)}
+        </select>
+      </div>
+      <div className="library-select">
+        <select aria-label="按难度筛选" value={level} data-active={level !== 0 ? "" : undefined} onChange={(event) => setLevel(Number(event.target.value) as typeof level)}>
+          <option value={0}>全部难度</option>
+          {([1, 2, 3] as const).filter((value) => levels.has(value)).map((value) => <option key={value} value={value}>{difficultyLabel[value]}</option>)}
+        </select>
+      </div>
+      <div className="library-summary">
+        <span className="library-count" role="status">{filtered.length} 份练习</span>
+        {filtering && <button type="button" className="text-action" onClick={resetFilters}>清除筛选</button>}
       </div>
     </div>
+    {!activities.length ? <div className="empty-state"><Icon name="file" /><h2>暂时没有可用的{sectionLabel[section]}练习</h2><p>新的练习内容准备好后会显示在这里。</p></div>
+      : !filtered.length ? <div className="empty-state"><Icon name="search" /><h2>没有匹配的练习</h2><p>试试其他关键词，或清除筛选后再找。</p></div>
+      : <>
+        <div className="library-list">
+          {visible.map((item) => {
+            const title = section === "listening" && item.part
+              ? item.title.replace(new RegExp(`^(?:\\d+\\.\\s*)?P${item.part}\\s+`, "i"), "")
+              : item.title;
+            const segment = item.part ? partLabel[section][item.part] : undefined;
+            const details = item.description.split("·").map((detail) => detail.trim()).filter((detail) => detail && detail !== segment);
+            const metadata = [segment, ...details, item.minutes + " 分钟", item.questionCount + " 题", difficultyLabel[item.difficulty]];
+            return <article className="library-row" key={item.id}>
+              <h2 className="library-title">{title}{item.sample && <span className="sample-chip">原创演示</span>}</h2>
+              <p className="library-meta">{metadata.filter(Boolean).join(" · ")}</p>
+              <button type="button" className="library-open" onClick={() => onStart(item.id)} aria-label={"开始练习：" + title}>开始练习 <Icon name="arrow" size={15} /></button>
+            </article>;
+          })}
+        </div>
+        {filtered.length > limit && <div className="load-more"><button className="button button-soft" onClick={() => setLimit((value) => value + 20)}>加载更多（还有 {filtered.length - limit} 份）</button></div>}
+      </>}
   </div>;
 }
 function ProfilePage({ data, onAttempt, busy, error, onSave, pendingAttempt }: {
@@ -779,9 +837,9 @@ function ProfileForm({ value, busy, saved, error, onChange, onSubmit }: { value:
     <label className="field"><span>每日可投入时间</span><select className="input" value={value.dailyMinutes} onChange={(event) => onChange({ ...value, dailyMinutes: Number(event.target.value) })}>{[15, 20, 30, 45, 60, 90, 120, 180].map((minutes) => <option key={minutes} value={minutes}>{minutes} 分钟</option>)}</select></label>
   </div></fieldset><div className="profile-form-actions"><p className={"profile-save-feedback" + (error ? " is-error" : "")} role={error ? "alert" : "status"}>{busy ? "正在保存目标，请稍候…" : error || (saved ? "目标已保存。" : "")}</p><button type="submit" className="button button-primary" disabled={busy || saved}>{busy ? "保存中…" : saved ? "已保存" : "保存目标"} <Icon name={saved ? "circle-check" : "arrow"} size={15} /></button></div></form>;
 }
-function SettingsPage({ account, onAvatarChange, onLogout, themeMode, onThemeChange }: { account: Account; onAvatarChange: (version: string | null) => void; onLogout: () => void; themeMode: ThemeMode; onThemeChange: (mode: ThemeMode) => void }) {
+function SettingsPage({ account, onAvatarChange, onLogout, themeMode, onThemeChange }: { account: Account; onAvatarChange: (version: string | null) => void; onLogout: () => void; themeMode: ThemeMode; onThemeChange: (mode: ThemeMode, origin: MotionOrigin) => void }) {
   return <div className="page-content"><AccountPanel account={account} onAvatarChange={onAvatarChange} onLogout={onLogout} />
-    <section className="profile-form profile-edit"><div><h2>界面</h2><p className="profile-note">深色适合夜间刷题；考试界面始终与真实机考一致，保持浅色。</p></div><div className="field"><span id="theme-group-label">外观</span><div className="segmented-control" style={{ "--seg-index": Math.max(0, themeOptions.findIndex((option) => option.value === themeMode)) } as CSSProperties} role="radiogroup" aria-labelledby="theme-group-label">{themeOptions.map((option) => { const selected = themeMode === option.value; return <button key={option.value} type="button" role="radio" aria-checked={selected} className={"segmented-option" + (selected ? " is-active" : "")} onClick={() => onThemeChange(option.value)}><Icon name={option.icon} size={14} /><span>{option.label}</span></button>; })}</div></div></section>
+    <section className="profile-form profile-edit"><div><h2>界面</h2><p className="profile-note">深色适合夜间刷题；考试界面始终与真实机考一致，保持浅色。</p></div><div className="field"><span id="theme-group-label">外观</span><div className="segmented-control" style={{ "--seg-index": Math.max(0, themeOptions.findIndex((option) => option.value === themeMode)) } as CSSProperties} role="radiogroup" aria-labelledby="theme-group-label">{themeOptions.map((option) => { const selected = themeMode === option.value; return <button key={option.value} type="button" role="radio" aria-checked={selected} className={"segmented-option" + (selected ? " is-active" : "")} onClick={(event) => onThemeChange(option.value, buttonOrigin(event))}><Icon name={option.icon} size={14} /><span>{option.label}</span></button>; })}</div></div></section>
     <UsagePanel />
   </div>;
 }
