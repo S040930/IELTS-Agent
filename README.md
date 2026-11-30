@@ -54,6 +54,21 @@ IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
 
 进入「设置 → 学习记忆」记录偏好的讲解方式、练习策略和适用科目，也可以编辑、停用、删除。记忆按登录账号隔离，本机保存在该账号的 SQLite，云端保存在 Neon。
 
-新完成的口语练习会自动保存一条带话题和会话来源的改进建议，标为“待验证”。既有练习仍可通过历史复盘查看。每次导师回复、口语会话和反馈、每日规划生成时最多选取六条相关的启用记忆，优先用户偏好、同话题与近期记录。每日规划继续遵守时间预算与已确认计划规则，记忆用于之后的规划生成。演示使用本地样例。
+新完成的口语练习默认自动保存一条带话题和会话来源的改进建议，标为“待验证”。可关闭当前账号的「自动保存口语建议」，关闭后仍保存练习记录，已有记忆可单独停用或删除。仅切换启用状态会保留原来源；修改内容或科目后标为用户确认。每个账号最多 100 条记忆（含停用项），满额后拒绝新增手动记忆并跳过自动建议，口语记录仍会保存；删除可释放名额。
 
-接口包括 GET/POST /api/memory、PUT/DELETE /api/memory/:id 和 GET /api/speaking/context。创建或修改提交 content（最多 800 字符）、scope（all/reading/listening/speaking）、active。记忆列表独立加载。
+每次导师回复、口语反馈、每日规划生成时最多选取六条相关的启用记忆，优先用户偏好、同话题与近期记录。口语考官保持标准流程，不读取记忆；启动时读取反馈所需记忆最多等待两秒，读取失败则以空记忆继续通话。每日规划继续遵守时间预算与已确认计划规则，记忆用于之后的规划生成。演示使用本地样例。
+
+接口包括 GET/POST /api/memory、PUT/DELETE /api/memory/:id 和 GET /api/speaking/context。创建或修改提交 content（最多 800 字符）、scope（all/reading/listening/speaking）、active。GET /api/memory 返回 memories 和 autoSave；PUT /api/memory-settings 提交 enabled 布尔值修改自动保存。记忆列表按更新时间倒序独立加载，失败后可重试。
+
+### PostgreSQL 集成验证
+
+`test/memory-postgres.test.ts` 在真实 PostgreSQL 中创建独立随机 schema，验证迁移、口语生成记忆、编辑/删除、账号隔离、开关、事务回滚和并发容量限制，结束后删除该 schema。未提供连接时跳过，不把普通单元测试通过当作数据库验证。使用可创建 schema 的临时测试库：
+
+```sh
+npm install --prefix /tmp/ielts-pg-test pg@8.16.3 --no-audit --no-fund
+IELTS_TEST_POSTGRES_URL='postgresql://user:password@localhost:5432/test_db' \
+IELTS_TEST_PG_DRIVER=/tmp/ielts-pg-test/node_modules/pg/esm/index.mjs \
+node --import tsx --test test/memory-postgres.test.ts
+```
+
+已在本机 PostgreSQL 17 验证上述链路；Neon 环境仍需使用临时分支的连接串运行此测试，并验证部署使用的 Neon 驱动连接。不要对生产库运行测试。
