@@ -1,3 +1,4 @@
+import { relevantMemories, type LearningMemory } from "../src/shared/memory.js";
 import { authenticate } from "./auth.js";
 import { accountAvatarPath, type Account } from "../src/shared/accounts.js";
 import { handleAccountAvatar } from "./account-avatar.js";
@@ -179,6 +180,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       today,
       profile: { targetListening: profile.targetListening, targetReading: profile.targetReading, examDate: profile.examDate, dailyMinutes: profile.dailyMinutes },
       evidence,
+      memories: relevantMemories((await store.memories()).filter(item => item.scope !== "speaking"), "all"),
       units,
       currentTasks: currentPlan.filter((task) => !task.locked && task.status === "pending"),
       fixedTasks,
@@ -190,7 +192,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
   function planningRevision(input: PlanningInput): string {
     return createHash("sha256").update(JSON.stringify({
       today: input.today, profile: input.profile, evidence: input.evidence, units: input.units,
-      fixedTasks: input.fixedTasks, overdueTasks: input.overdueTasks,
+      fixedTasks: input.fixedTasks, overdueTasks: input.overdueTasks, memories: input.memories,
     })).digest("hex");
   }
 
@@ -347,6 +349,35 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       return;
     }
 
+    if (path === "/api/memory" && method === "GET") {
+      sendJson(res, 200, { memories: await store.memories() });
+      return;
+    }
+    if ((path === "/api/memory" && method === "POST") || (path.startsWith("/api/memory/") && method === "PUT")) {
+      const input = await readJson(req, 8000);
+      const id = method === "POST" ? randomUUID() : path.slice("/api/memory/".length);
+      const existing = method === "PUT" ? (await store.memories()).find(item => item.id === id) : undefined;
+      if (method === "PUT" && !existing) throw new HttpError("找不到这条学习记忆。", 404);
+      const content = requiredString(input, "content", 800).trim();
+      const scope = input.scope;
+      if (!content || !["all", "reading", "listening", "speaking"].includes(String(scope)) || typeof input.active !== "boolean") throw new HttpError("学习记忆内容或适用科目无效。");
+      const memory: LearningMemory = {
+        id, scope: scope as LearningMemory["scope"], content, active: input.active,
+        source: "user", sourceId: existing?.sourceId ?? null, topic: existing?.topic ?? "", updatedAt: new Date().toISOString(),
+      };
+      await store.saveMemory(memory);
+      sendJson(res, 200, memory);
+      return;
+    }
+    if (path.startsWith("/api/memory/") && method === "DELETE") {
+      await store.deleteMemory(path.slice("/api/memory/".length));
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (path === "/api/speaking/context" && method === "GET") {
+      sendJson(res, 200, { memories: relevantMemories(await store.memories(), "speaking", parsed.searchParams.get("topic") ?? "") });
+      return;
+    }
     if (path === "/api/speaking/sdp" && method === "POST") {
       const answer = await exchangeSpeakingOffer(req);
       if (user) {

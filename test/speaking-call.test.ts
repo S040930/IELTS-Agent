@@ -7,7 +7,7 @@ import { parts } from "../src/services/speaking-topics.js";
 
 class Channel {
   readyState = "open";
-  sent: { type: string; session?: { turn_detection: unknown; modalities: string[] } }[] = [];
+  sent: { type: string; session?: { turn_detection: unknown; modalities: string[]; instructions: string } }[] = [];
   onmessage?: (event: { data: string }) => void;
   send(json: string) { this.sent.push(JSON.parse(json)); }
   emit(type: string, props = {}) { this.onmessage?.({ data: JSON.stringify({ type, ...props }) }); }
@@ -35,6 +35,7 @@ test("manual Part 2 waits for initialization and learner submission, then review
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
     async getUserMedia() { return { getTracks: () => [track], getAudioTracks: () => [track] }; },
   } });
+  t.mock.method(api, "speakingContext", async () => ({ memories: [{ id: "preference", content: "先给例子", scope: "speaking" as const, active: true, source: "user" as const, sourceId: null, topic: "", updatedAt: "" }] }));
   t.mock.method(api, "speakingOffer", async () => ({ answer: "answer", callId: "test-call" }));
   const report = t.mock.method(api, "reportSpeakingUsage", async () => {});
   let phase: CallPhase = "connecting";
@@ -48,6 +49,7 @@ test("manual Part 2 waits for initialization and learner submission, then review
     await call.start();
     remote.emit("session.created");
     assert.equal(remote.sent[0].session?.turn_detection, null);
+    assert.match(remote.sent[0].session!.instructions, /先给例子/);
     assert.equal(attached, false);
     remote.emit("session.updated");
     assert.equal(phase, "preparing");
@@ -67,6 +69,7 @@ test("manual Part 2 waits for initialization and learner submission, then review
     remote.emit("conversation.item.input_audio_transcription.completed", { item_id: "a", transcript: "A park." });
     assert.deepEqual(lines, [{ id: "a", role: "learner", text: "A park." }]);
     assert.deepEqual(remote.sent.at(-1)?.session?.modalities, ["text"]);
+    assert.match(remote.sent.at(-1)!.session!.instructions, /先给例子/);
     remote.emit("session.updated");
     assert.equal(remote.sent.at(-1)?.type, "response.create");
     remote.emit("response.created", { response: { id: "review" } });

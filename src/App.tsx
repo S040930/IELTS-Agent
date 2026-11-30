@@ -1,3 +1,4 @@
+import { MemoryPanel } from "./components/MemoryPanel.js";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import type { Account } from "./shared/accounts.js";
 import { activitySummary, type ActivityMode, type AnswerDraft, type AttemptResult, type BootstrapData, type CoachMessage, type PlanTask, type PublicActivity, type Section } from "./shared/domain.js";
@@ -840,6 +841,7 @@ function ProfileForm({ value, busy, saved, error, onChange, onSubmit }: { value:
 function SettingsPage({ account, onAvatarChange, onLogout, themeMode, onThemeChange }: { account: Account; onAvatarChange: (version: string | null) => void; onLogout: () => void; themeMode: ThemeMode; onThemeChange: (mode: ThemeMode, origin: MotionOrigin) => void }) {
   return <div className="page-content"><AccountPanel account={account} onAvatarChange={onAvatarChange} onLogout={onLogout} />
     <section className="profile-form profile-edit"><div><h2>界面</h2><p className="profile-note">深色适合夜间刷题；考试界面始终与真实机考一致，保持浅色。</p></div><div className="field"><span id="theme-group-label">外观</span><div className="segmented-control" style={{ "--seg-index": Math.max(0, themeOptions.findIndex((option) => option.value === themeMode)) } as CSSProperties} role="radiogroup" aria-labelledby="theme-group-label">{themeOptions.map((option) => { const selected = themeMode === option.value; return <button key={option.value} type="button" role="radio" aria-checked={selected} className={"segmented-option" + (selected ? " is-active" : "")} onClick={(event) => onThemeChange(option.value, buttonOrigin(event))}><Icon name={option.icon} size={14} /><span>{option.label}</span></button>; })}</div></div></section>
+    <MemoryPanel />
     <UsagePanel />
   </div>;
 }

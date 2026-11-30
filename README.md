@@ -49,3 +49,11 @@ IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
 从百炼控制台复制与密钥同地域的业务空间域名（北京或新加坡），并开通 `qwen3.8-omni-flash-realtime`。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。
 
 接入协议和地域域名见[百炼 WebRTC 接入文档](https://help.aliyun.com/zh/model-studio/omni-realtime-webrtc-access)。
+
+## 个性化学习记忆
+
+进入「设置 → 学习记忆」记录偏好的讲解方式、练习策略和适用科目，也可以编辑、停用、删除。记忆按登录账号隔离，本机保存在该账号的 SQLite，云端保存在 Neon。
+
+新完成的口语练习会自动保存一条带话题和会话来源的改进建议，标为“待验证”。既有练习仍可通过历史复盘查看。每次导师回复、口语会话和反馈、每日规划生成时最多选取六条相关的启用记忆，优先用户偏好、同话题与近期记录。每日规划继续遵守时间预算与已确认计划规则，记忆用于之后的规划生成。演示使用本地样例。
+
+接口包括 GET/POST /api/memory、PUT/DELETE /api/memory/:id 和 GET /api/speaking/context。创建或修改提交 content（最多 800 字符）、scope（all/reading/listening/speaking）、active。记忆列表独立加载。

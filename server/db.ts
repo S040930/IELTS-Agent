@@ -1,3 +1,4 @@
+import { speakingMemory, type LearningMemory } from "../src/shared/memory.js";
 import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -64,8 +65,28 @@ export class LearningStore {
   readonly database: DatabaseSync;
 
   saveSpeaking(record: SpeakingRecord): void {
-    this.database.prepare(`INSERT INTO speaking_sessions (id, part, topic, ended_at, record_json)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`).run(record.id, record.part, record.topic, record.endedAt, JSON.stringify(record));
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.database.prepare(`INSERT INTO speaking_sessions (id, part, topic, ended_at, record_json)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`).run(record.id, record.part, record.topic, record.endedAt, JSON.stringify(record));
+      const memory = speakingMemory(record);
+      if (result.changes && memory) this.saveMemory(memory);
+      this.database.exec("COMMIT");
+    } catch (error) { this.database.exec("ROLLBACK"); throw error; }
+  }
+
+  memories(): LearningMemory[] {
+    return this.database.prepare("SELECT record_json FROM learning_memories WHERE user_id=?").all(this.learnerId)
+      .map(row => JSON.parse(String(row.record_json)) as LearningMemory);
+  }
+
+  saveMemory(memory: LearningMemory): void {
+    this.database.prepare(`INSERT INTO learning_memories (user_id,id,record_json) VALUES (?,?,?)
+      ON CONFLICT (user_id,id) DO UPDATE SET record_json=excluded.record_json`).run(this.learnerId, memory.id, JSON.stringify(memory));
+  }
+
+  deleteMemory(id: string): void {
+    this.database.prepare("DELETE FROM learning_memories WHERE user_id=? AND id=?").run(this.learnerId, id);
   }
 
   speakingHistory(): SpeakingSummary[] {
@@ -82,6 +103,10 @@ export class LearningStore {
     this.database = new DatabaseSync(databasePath);
     this.database.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
     this.database.exec(`
+      CREATE TABLE IF NOT EXISTS learning_memories (
+        user_id TEXT NOT NULL, id TEXT NOT NULL, record_json TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );
       CREATE TABLE IF NOT EXISTS profile (
         id TEXT PRIMARY KEY, target_listening REAL NOT NULL, target_reading REAL NOT NULL,
         exam_date TEXT NOT NULL, daily_minutes INTEGER NOT NULL, updated_at TEXT NOT NULL,

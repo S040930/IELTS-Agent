@@ -376,3 +376,9 @@
 .usage-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; margin: 0; }
 .usage-values dt { color: var(--muted); font-size: 12px; }
 .usage-values dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.memory-list { display: grid; gap: 12px; }
+.memory-list article { padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.memory-list p { margin: 0 0 6px; white-space: pre-wrap; }
+.memory-list small { color: var(--muted); }
+.memory-panel textarea { padding: 10px 12px; resize: vertical; }

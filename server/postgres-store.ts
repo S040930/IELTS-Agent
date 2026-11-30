@@ -1,3 +1,4 @@
+import { speakingMemory, type LearningMemory } from "../src/shared/memory.js";
 import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, type Query } from "./accounts-store.js";
 import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
 import { randomUUID } from "node:crypto";
@@ -23,8 +24,27 @@ const bool = (value: unknown) => value === true || value === 1 || value === "1";
 
 export class PostgresLearningStore implements LearningRepository {
   async saveSpeaking(record: SpeakingRecord): Promise<void> {
-    await this.client.query(`INSERT INTO speaking_sessions (user_id, id, part, topic, ended_at, record_json)
-      VALUES ($6, $1, $2, $3, $4, $5) ON CONFLICT (user_id, id) DO NOTHING`, [record.id, record.part, record.topic, record.endedAt, JSON.stringify(record), this.userId]);
+    const memory = speakingMemory(record);
+    await this.client.query(`WITH inserted AS (
+      INSERT INTO speaking_sessions (user_id, id, part, topic, ended_at, record_json)
+      VALUES ($6, $1, $2, $3, $4, $5) ON CONFLICT (user_id, id) DO NOTHING RETURNING user_id
+    ) INSERT INTO learning_memories (user_id, id, record_json)
+      SELECT user_id, $7, $8 FROM inserted WHERE $7::text IS NOT NULL ON CONFLICT (user_id,id) DO NOTHING`,
+      [record.id, record.part, record.topic, record.endedAt, JSON.stringify(record), this.userId, memory?.id ?? null, memory ? JSON.stringify(memory) : null]);
+  }
+
+  async memories(): Promise<LearningMemory[]> {
+    return (await this.rows("SELECT record_json FROM learning_memories WHERE user_id=$1", [this.userId]))
+      .map(row => JSON.parse(String(row.record_json)) as LearningMemory);
+  }
+
+  async saveMemory(memory: LearningMemory): Promise<void> {
+    await this.client.query(`INSERT INTO learning_memories (user_id,id,record_json) VALUES ($1,$2,$3)
+      ON CONFLICT (user_id,id) DO UPDATE SET record_json=excluded.record_json`, [this.userId, memory.id, JSON.stringify(memory)]);
+  }
+
+  async deleteMemory(id: string): Promise<void> {
+    await this.client.query("DELETE FROM learning_memories WHERE user_id=$1 AND id=$2", [this.userId, id]);
   }
 
   async speakingHistory(): Promise<SpeakingSummary[]> {
@@ -151,6 +171,10 @@ export class PostgresLearningStore implements LearningRepository {
         await initializeAccountAvatars(query);
         await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (2)");
       }
+      await this.client.query(`CREATE TABLE IF NOT EXISTS learning_memories (
+        user_id TEXT NOT NULL, id TEXT NOT NULL, record_json TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+      );`);
       await this.client.query("COMMIT");
     } catch (error) {
       await this.client.query("ROLLBACK");

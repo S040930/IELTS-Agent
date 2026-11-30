@@ -1,3 +1,4 @@
+import type { LearningMemory } from "../shared/memory.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
 import type { SpeakingRecord, SpeakingSummary } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
@@ -79,6 +80,12 @@ const bootstrapRequest = (path: string, init?: RequestInit) => request<Bootstrap
 
 export const api = {
   serverNow,
+  memories: () => request<{ memories: LearningMemory[] }>("/api/memory"),
+  saveMemory: (input: Pick<LearningMemory, "content" | "scope" | "active">, id?: string) =>
+    request<LearningMemory>("/api/memory" + (id ? "/" + encodeURIComponent(id) : ""), { method: id ? "PUT" : "POST", body: JSON.stringify(input) }),
+  deleteMemory: (id: string) => request("/api/memory/" + encodeURIComponent(id), { method: "DELETE" }),
+  speakingContext: (topic: string) => request<{ memories: LearningMemory[] }>("/api/speaking/context?topic=" + encodeURIComponent(topic)),
+
   speakingHistory: () => request<{ sessions: SpeakingSummary[]; configurationError: string | null }>("/api/speaking/sessions"),
   speakingRecord: (id: string) => request<SpeakingRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),
   saveSpeaking: (record: SpeakingRecord) => request<{ id: string }>("/api/speaking/sessions", { method: "POST", body: JSON.stringify(record) }),

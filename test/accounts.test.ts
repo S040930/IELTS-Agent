@@ -97,6 +97,18 @@ test("local accounts isolate profiles, learning history and model usage", async 
   assert.equal((await submitRegistration({ username: "valid-username", email: "learner@bad..test" })).status, 400);
   const a = await register("Learner-A", "Learner-A+ielts@Example.Test");
   const b = await register("learner-b", "learner-b@example.test");
+  const savedMemory = await request("/api/memory", a, "POST", { scope: "speaking", content: "先给一个例子", active: true });
+  assert.equal(savedMemory.status, 200);
+  const memoryId = savedMemory.body.id;
+  assert.equal((await request("/api/memory", b)).body.memories.length, 0);
+  assert.equal((await request("/api/memory/" + memoryId, b, "PUT", { scope: "all", content: "修改", active: true })).status, 404);
+  await request("/api/memory/" + memoryId, b, "DELETE");
+  assert.equal((await request("/api/speaking/context?topic=家乡", a)).body.memories[0].content, "先给一个例子");
+  assert.equal((await request("/api/memory", undefined)).status, 401);
+  await request("/api/memory/" + memoryId, a, "PUT", { scope: "speaking", content: "先给一个例子", active: false });
+  assert.equal((await request("/api/speaking/context", a)).body.memories.length, 0);
+  await request("/api/memory/" + memoryId, a, "DELETE");
+  assert.equal((await request("/api/memory", a)).body.memories.length, 0);
   assert.equal(a.account.username, "learner-a");
   assert.equal(a.account.email, "learner-a+ielts@example.test");
   assert.equal((await submitRegistration({ username: " LEARNER-A ", email: "other@example.test" })).status, 409);

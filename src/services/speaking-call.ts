@@ -1,3 +1,4 @@
+import { memoryContext, type LearningMemory } from "../shared/memory.js";
 import { parseFeedback, type SpeakingFeedback, type SpeakingLine, type SpeakingPart } from "../shared/speaking.js";
 import { api } from "./api.js";
 import { examinerInstructions, feedbackInstructions, type SpeakingTopic } from "./speaking-topics.js";
@@ -17,6 +18,7 @@ interface ModelEvent {
 }
 
 export class SpeakingCall {
+  private memories: LearningMemory[] = [];
   private peer?: RTCPeerConnection;
   private usageCallId?: string;
   private stream?: MediaStream;
@@ -70,6 +72,8 @@ export class SpeakingCall {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
       if (this.closed) { stream.getTracks().forEach(track => track.stop()); return; }
       this.stream = stream;
+      this.memories = (await api.speakingContext(this.topic.title)).memories;
+      if (this.closed) return;
       const peer = new RTCPeerConnection();
       this.peer = peer;
       this.sender = peer.addTransceiver("audio", { direction: "sendrecv" }).sender;
@@ -128,7 +132,7 @@ export class SpeakingCall {
     if (this.closed || this.configured || this.peer?.connectionState !== "connected" || this.eventsChannel?.readyState !== "open") return;
     this.configured = true;
     this.send("session.update", { session: {
-      modalities: ["text", "audio"], instructions: examinerInstructions(this.part, this.topic),
+      modalities: ["text", "audio"], instructions: examinerInstructions(this.part, this.topic) + memoryContext(this.memories),
       input_audio_transcription: { model: "qwen3-asr-flash-realtime" },
       turn_detection: this.part === 2 ? null : { type: "server_vad", silence_duration_ms: 900 },
     } });
@@ -265,7 +269,7 @@ export class SpeakingCall {
   private configureReviewWhenReady() {
     if (this.reviewStep !== "drain" || this.activeResponse || this.pendingResponse || this.waitingCommit || this.pendingTranscripts.size) return;
     this.reviewStep = "configure";
-    this.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: feedbackInstructions } });
+    this.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: feedbackInstructions + memoryContext(this.memories) } });
   }
 
   private complete(feedback: SpeakingFeedback | null, reason: string) {

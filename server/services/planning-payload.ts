@@ -11,6 +11,7 @@ export function planningPayload(input: PlanningInput) {
   });
   return {
     today: input.today,
+    memories: (input.memories ?? []).map(({ scope, content, source }) => ({ scope, content, source })),
     profile: {
       targetListening: input.profile.targetListening, targetReading: input.profile.targetReading,
       examDate: input.profile.examDate, dailyMinutes: input.profile.dailyMinutes,
