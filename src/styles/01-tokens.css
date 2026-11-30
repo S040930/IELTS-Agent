@@ -139,10 +139,17 @@
   --space-2xl: 40px;
   --space-3xl: 64px;
 
-  /* 焦点环与动效曲线 */
+  /* 焦点环与动效曲线
+     时长阶梯：quick（手感反馈）→ base（状态/进场）→ slow（面板/布局）→ theme（主题揭示）。
+     新增动效优先消费这四档，不要再写字面量时长。 */
   --ring: 3px solid rgba(79, 70, 229, .30);
   --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-standard: ease;
+  --ease-in-out: ease-in-out;
+  --ease-linear: linear;
   --motion-quick: 140ms;
+  --motion-base: 180ms;
+  --motion-slow: 260ms;
   --motion-page: 180ms;
   --motion-theme: 320ms;
   --motion-check: 160ms;

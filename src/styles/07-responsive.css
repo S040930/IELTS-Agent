@@ -164,6 +164,26 @@
   .library-summary { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; }
 }
 
+/* ===== 触屏：取消会「粘住」的 hover 高亮，保留 :active 反馈 ===== */
+@media (hover: none) {
+  .nav-button:hover { background: transparent; color: var(--subtle-ink); }
+  .nav-button.active:hover { background: var(--accent-tint); color: var(--accent-ink); }
+  .nav-button:hover .nav-tile { color: var(--muted); transform: none; }
+  .nav-button.active:hover .nav-tile { color: var(--accent); }
+  .quick-link:hover { background: transparent; }
+  .quick-link:hover .icon-tile { transform: none; }
+  .quick-link:hover > svg { color: var(--line-strong); transform: none; }
+  .data-stat:hover, .mock-card:hover, .review-card:hover { border-color: var(--line); }
+  .data-stat:hover .icon-tile, .mock-card:hover .icon-tile, .review-card:hover .icon-tile, .attempt-row:hover .icon-tile { transform: none; }
+  .task-row:hover { background: transparent; }
+  .task-row.featured:hover { background: var(--accent-weak); }
+  .library-row:hover, .attempt-row:hover, .speech-history button:hover { background: transparent; }
+  .text-action:hover { color: var(--accent-ink); text-decoration: none; }
+  .text-action:hover svg { transform: none; }
+  .scroll-top-button:hover { border-color: var(--line); color: var(--subtle-ink); transform: none; }
+  .scroll-top-button:hover svg { transform: none; }
+}
+
 /* ===== ⑨ 无障碍偏好 ===== */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

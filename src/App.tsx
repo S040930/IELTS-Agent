@@ -11,8 +11,9 @@ import { LoginView } from "./components/LoginView.js";
 import { AccountAvatar, AccountPanel } from "./components/AccountPanel.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { ExamPreparation, type Preparation } from "./components/ExamPreparation.js";
-import { buttonOrigin, createMotionController, type MotionOrigin } from "./services/motion.js";
+import { buttonOrigin, clearSharedElements, createMotionController, reducedMotion, sharedElementName, shareElement, type MotionOrigin } from "./services/motion.js";
 import { HomeProgress, useCompletionFeedback, type CompletedTask } from "./components/home-feedback.js";
+import { usePresence } from "./components/use-presence.js";
 import { useToastPresence } from "./components/use-toast-presence.js";
 
 type Page = "speaking" | "home" | "listening" | "reading" | "mock" | "review" | "profile" | "settings" | "workspace" | "preparation";
@@ -140,6 +141,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
   const [session, setSession] = useState<Session>();
   const [preparation, setPreparation] = useState<Preparation>();
   const [coachOpen, setCoachOpen] = useState(false);
+  const coachPresence = usePresence(coachOpen, "--motion-base");
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(railHiddenKey) === "1");
   const [coachLines, setCoachLines] = useState<CoachLine[]>([]);
   const [coachLoading, setCoachLoading] = useState(false);
@@ -155,6 +157,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
   const [bootToken, setBootToken] = useState(0);
   const [exitPromptToken, setExitPromptToken] = useState(0);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const scrollTopPresence = usePresence(showScrollTop && !coachOpen && page !== "workspace" && page !== "preparation");
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     const stored = localStorage.getItem(themeKey);
     return stored === "light" || stored === "dark" ? stored : "system";
@@ -212,6 +215,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     const hash = window.location.hash;
     const fullScreen = current === "workspace" || current === "preparation" || next === "preparation";
     const style = !loaded.current || next === current || next === "workspace" ? undefined : fullScreen ? "screen" : "page";
+    if (next !== "preparation") clearSharedElements();
     motion.run("navigation", style, (animated) => {
       // History traversal can change the destination before hashchange is delivered.
       if (window.location.hash !== hash) return;
@@ -359,14 +363,14 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     showPage(next, false, options?.change);
   }, [showPage]);
 
-  const startActivity = useCallback(async (id: string, mode: ActivityMode = "practice", taskId?: string, reviewIds?: string[], questionIds?: string[]) => {
+  const startActivity = useCallback(async (id: string, mode: ActivityMode = "practice", taskId?: string, reviewIds?: string[], questionIds?: string[], sharedName?: string) => {
     const activity = data?.activities.find((item) => item.id === id);
     if (!activity) { setError("找不到练习材料，请刷新题库后重试。"); return; }
     navigate("preparation", { change: () => {
       setWorkspaceReturnPage(page === "workspace" ? "home" : page);
       setToast("");
       setCompletedTask(undefined);
-      setPreparation({ activity, mode, taskId, reviewIds, questionIds });
+      setPreparation({ activity, mode, taskId, reviewIds, questionIds, sharedName });
       setCoachOpen(false);
     } });
     prefetchPlugin(activity.pluginId);
@@ -567,7 +571,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     <main className="page-main" key={page} data-transitioned={transitionedPage === page ? "" : undefined}>
       {railHidden && <div className="rail-toolbar"><button className="rail-expand" type="button" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleRail}><Icon name="menu" size={18} /></button></div>}
       {page === "home" && <HomePage data={data} today={today} tasks={todayTasks} completedTask={completedTask} pageMoving={pageMoving} onCompletion={consumeCompletedTask} onPage={navigate} onTask={startTask} onActivity={(id) => void startActivity(id)} onLock={(task) => void perform(() => api.updatePlan(task.id, { locked: !task.locked }), (updated) => { applyData(updated); setToast(task.locked ? "已解除任务锁定，重新规划时可调整。" : "已锁定任务，重新规划时会保留。"); })} onAttempt={(id) => void openAttempt(id)} pendingAttempt={pendingAttempt} onSetup={() => { navigate("profile"); window.scrollTo({ top: 0, behavior: "instant" }); }} busy={busy} onConfirmProposal={confirmPlanProposal} onDismissProposal={dismissPlanProposal} onRetryProposal={retryPlanProposal} />}
-      {(page === "reading" || page === "listening") && <LibraryPage section={page} data={data} onStart={(id) => void startActivity(id)} />}
+      {(page === "reading" || page === "listening") && <LibraryPage section={page} data={data} onStart={(id, sharedName) => void startActivity(id, "practice", undefined, undefined, undefined, sharedName)} />}
       {page === "speaking" && <SpeakingPage />}
       {page === "mock" && <MockPage data={data} onStart={(section) => void startMock(section)} busy={busy} />}
       {page === "review" && <ReviewPage data={data} onStart={(id, ids) => void startActivity(id, "review", undefined, ids)} />}
@@ -577,17 +581,17 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
       {page === "workspace" && session && <WorkspacePage activeAttemptKey={activeAttemptKey} session={session} plugin={data.plugins.find((item) => item.section === session.activity.pluginId)} skillLabels={data.skillLabels} busy={busy} submitting={submitting} error={error} onBack={goHome} onAnswer={(answers) => setSession((current) => current ? { ...current, draft: { ...current.draft, answers } } : current)} onQuestion={setQuestionId} onSubmit={submit} onCoach={() => { setCoachOpen(true); void loadHistory(); }} onCause={(qid, tag, cause) => confirmCause(session.draft.attemptId, qid, tag, cause)} onAudioInterrupted={(reason) => { if (session.draft.mode === "mock") setSession((current) => current ? { ...current, draft: { ...current.draft, interruption: reason } } : current); }} exitPromptToken={exitPromptToken} />}
     </main>
 
-    {coachOpen && session && currentQuestion && <CoachDrawer activity={session.activity} question={currentQuestion} draft={session.draft} result={session.result} data={data} lines={coachLines} loading={coachLoading} error={coachError} failedMessage={failedMessage} onClose={() => setCoachOpen(false)} onSend={sendCoach} onRetry={() => failedMessage && void sendCoach(failedMessage)} />}
+    {coachPresence.mounted && session && currentQuestion && <CoachDrawer activity={session.activity} question={currentQuestion} draft={session.draft} result={session.result} data={data} lines={coachLines} loading={coachLoading} error={coachError} failedMessage={failedMessage} leaving={coachPresence.leaving} onClose={() => setCoachOpen(false)} onSend={sendCoach} onRetry={() => failedMessage && void sendCoach(failedMessage)} />}
     {notice.message && <div className="toast-region" aria-live="polite">
       <div key={JSON.stringify(notice.message)} className={"toast" + (notice.leaving ? " is-leaving" : "")} role={notice.message.error ? "alert" : "status"} inert={notice.leaving} onAnimationEnd={(event) => { if (event.animationName === "toast-out") notice.finish(); }}>
         <Icon name={notice.message.error ? "close" : "sparkle"} size={16} />{notice.message.text}
         {notice.message.error && <><button className="button button-outline button-small" disabled={busy} onClick={() => void perform(() => api.bootstrap(), applyData)}>核对状态</button><button className="icon-button" aria-label="关闭提示" onClick={() => setError("")}><Icon name="close" size={15} /></button></>}
       </div>
     </div>}
-    {showScrollTop && !coachOpen && page !== "workspace" && page !== "preparation" && (
+    {scrollTopPresence.mounted && (
       <button
         type="button"
-        className={"scroll-top-button" + (notice.message ? " has-toast" : "")}
+        className={"scroll-top-button" + (notice.message ? " has-toast" : "") + (scrollTopPresence.leaving ? " is-leaving" : "")}
         aria-label="回到顶部"
         title="回到顶部"
         onClick={() => window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}
@@ -633,7 +637,7 @@ function HomePage({ data, today, tasks, completedTask, pageMoving, onCompletion,
   const startToday = () => nextTask ? onTask(nextTask) : firstReading ? onActivity(firstReading.id) : onPage("reading");
   return <div ref={root} className="page-content">
     <PageHeader eyebrow="Today" title="今日学习" actions={<span className="mode-pill"><Icon name="time" size={14} />{monthDay(today)}</span>} />
-    <section className="hero-card">
+    <section className="hero-card entrance">
       <div>
         <p className="hero-kicker"><Icon name="sparkle" size={14} />今天的学习节奏</p>
         <h2>{allDone ? "今天的计划已完成" : planned ? "今天安排了 " + planned + " 项练习" : data.planProposal.status === "generating" ? "AI 正在整理今天的计划" : "今天还没有计划"}</h2>
@@ -645,9 +649,9 @@ function HomePage({ data, today, tasks, completedTask, pageMoving, onCompletion,
       </div>
       <HomeProgress complete={complete} total={planned} target={donePercent} pending={pendingProgress} animation={feedback?.progress} />
     </section>
-    <div className="home-body">
+    <div className="home-body entrance">
       <div className="home-main">
-    <div className="quick-links"><button className="quick-link" onClick={() => onPage("listening")}><span className="icon-tile md tone-listening"><Icon name="headphones" /></span><span><strong>听力练习</strong><small>听取日期、地点与细节</small></span><Icon name="arrow" size={16} /></button><button className="quick-link" onClick={() => onPage("reading")}><span className="icon-tile md tone-reading"><Icon name="book" /></span><span><strong>阅读练习</strong><small>定位依据与同义改写</small></span><Icon name="arrow" size={16} /></button><button className="quick-link" onClick={() => onPage("speaking")}><span className="icon-tile md tone-speaking"><Icon name="mic" /></span><span><strong>口语练习</strong><small>和 AI 考官实时对话</small></span><Icon name="arrow" size={16} /></button></div>
+    <div className="quick-links entrance"><button className="quick-link" onClick={() => onPage("listening")}><span className="icon-tile md tone-listening"><Icon name="headphones" /></span><span><strong>听力练习</strong><small>听取日期、地点与细节</small></span><Icon name="arrow" size={16} /></button><button className="quick-link" onClick={() => onPage("reading")}><span className="icon-tile md tone-reading"><Icon name="book" /></span><span><strong>阅读练习</strong><small>定位依据与同义改写</small></span><Icon name="arrow" size={16} /></button><button className="quick-link" onClick={() => onPage("speaking")}><span className="icon-tile md tone-speaking"><Icon name="mic" /></span><span><strong>口语练习</strong><small>和 AI 考官实时对话</small></span><Icon name="arrow" size={16} /></button></div>
     {!data.profile.setupComplete && <section className="setup-message"><strong>先定一个适合自己的节奏</strong>告诉我目标分数、考试日期和每天能投入的时间，我会据此安排今天的练习。<div style={{ marginTop: 10 }}><button className="button button-outline button-small" onClick={onSetup}>设置学习目标 <Icon name="arrow" size={14} /></button></div></section>}
     <PlanProposalPanel quiet={Boolean(completion || feedback)} proposal={data.planProposal} currentPlan={data.plan} today={today} dailyMinutes={data.profile.dailyMinutes} skillLabels={data.skillLabels} hasPlan={data.plan.some((task) => task.status !== "expired")} busy={busy} onConfirm={onConfirmProposal} onDismiss={onDismissProposal} onRetry={onRetryProposal} />
     <div className="section-heading"><h2>今天的任务 <span className="small-count">{complete}/{tasks.length} 已完成</span></h2><div className="inline-actions"><button className="text-action" onClick={() => onPage("mock")}>查看完整模考 <Icon name="arrow" size={14} /></button></div></div>
@@ -715,17 +719,17 @@ function TaskRow({ task, index, featured, celebrating, waiting, arriving, onStar
 }
 function MockPage({ data, onStart, busy }: { data: BootstrapData; onStart: (section: "reading" | "listening") => void; busy: boolean }) {
   return <div className="page-content"><PageHeader eyebrow="Mock test" title="完整模考" subtitle="从现有题库组合完整试卷，按真实机考方式练习。听力与学术阅读分别进行。" />
-    <div className="mock-list">{data.mockAvailability.map((item) => <article className="mock-card" key={item.section}><span className={"icon-tile lg tone-" + (item.section === "reading" ? "reading" : "listening")}><Icon name={item.section === "reading" ? "book" : "headphones"} size={22} /></span><div><h2>{item.section === "reading" ? "学术阅读" : "听力"} · 组合模拟卷</h2><p>{item.message}</p><span className="mock-count"><Icon name={item.ready ? "circle-check" : "time"} size={14} />{item.questions} / {item.expected} 道题</span></div><button className="button button-outline button-small" onClick={() => onStart(item.section)} disabled={!item.ready || busy}>{busy ? "准备中…" : item.ready ? "进入考前准备" : "材料未齐"}</button></article>)}</div>
+    <div className="mock-list entrance">{data.mockAvailability.map((item) => <article className="mock-card" key={item.section}><span className={"icon-tile lg tone-" + (item.section === "reading" ? "reading" : "listening")}><Icon name={item.section === "reading" ? "book" : "headphones"} size={22} /></span><div><h2>{item.section === "reading" ? "学术阅读" : "听力"} · 组合模拟卷</h2><p>{item.message}</p><span className="mock-count"><Icon name={item.ready ? "circle-check" : "time"} size={14} />{item.questions} / {item.expected} 道题</span></div><button className="button button-outline button-small" onClick={() => onStart(item.section)} disabled={!item.ready || busy}>{busy ? "准备中…" : item.ready ? "进入考前准备" : "材料未齐"}</button></article>)}</div>
     <p className="footer-note">组合模拟卷由独立分段材料组成。正式开考后倒计时持续运行，交卷后可查看答案与解析。</p>
   </div>;
 }
 function ReviewPage({ data, onStart }: { data: BootstrapData; onStart: (activityId: string, ids: string[]) => void }) {
   const groups = useMemo(() => { const map = new Map<string, typeof data.reviewQueue>(); for (const item of data.reviewQueue) map.set(item.activityId, [...(map.get(item.activityId) ?? []), item]); return [...map.entries()]; }, [data.reviewQueue]);
   return <div className="page-content"><PageHeader eyebrow="Review" title="错题复习" subtitle="答错的题按 1、3、7、14 天的间隔回来。复习答对后会逐渐拉长间隔。" actions={<span className="mode-pill">{data.dueReviews} 道今天到期</span>} />
-    {groups.length ? <div className="review-list">{groups.map(([id, items]) => <article className="review-card" key={id}><span className={"icon-tile md tone-" + (items[0]!.pluginId === "reading" ? "reading" : "listening")}><Icon name={items[0]!.pluginId === "reading" ? "book" : "headphones"} size={17} /></span><div><span className="sample-label">{sectionLabel[items[0]!.pluginId]} · 到期 {items.length} 道</span><h2>{items[0]!.prompt}</h2><p>最近一次：{items[0]!.lastResult === "correct" ? "答对" : "需要再试一次"} · 连续独立答对 {items[0]!.streak} 次</p></div><button className="button button-outline button-small" onClick={() => onStart(id, items.map((item) => item.questionId))}>开始复习 <Icon name="arrow" size={14} /></button></article>)}</div> : <div className="empty-state"><Icon name="repeat" /><h2>目前没有到期复习</h2><p>做错的题会进入队列；答对后按 1、3、7、14 天的节奏再回来。</p></div>}
+    {groups.length ? <div className="review-list entrance">{groups.map(([id, items]) => <article className="review-card" key={id}><span className={"icon-tile md tone-" + (items[0]!.pluginId === "reading" ? "reading" : "listening")}><Icon name={items[0]!.pluginId === "reading" ? "book" : "headphones"} size={17} /></span><div><span className="sample-label">{sectionLabel[items[0]!.pluginId]} · 到期 {items.length} 道</span><h2>{items[0]!.prompt}</h2><p>最近一次：{items[0]!.lastResult === "correct" ? "答对" : "需要再试一次"} · <span className={"review-streak" + (items[0]!.streak >= 3 ? " is-milestone" : "")}>连续独立答对 {items[0]!.streak} 次</span></p></div><button className="button button-outline button-small" onClick={() => onStart(id, items.map((item) => item.questionId))}>开始复习 <Icon name="arrow" size={14} /></button></article>)}</div> : <div className="empty-state is-clear"><Icon name="circle-check" /><h2>目前没有到期复习</h2><p>做错的题会进入队列；答对后按 1、3、7、14 天的节奏再回来。</p></div>}
   </div>;
 }
-function LibraryPage({ section, data, onStart }: { section: "reading" | "listening"; data: BootstrapData; onStart: (id: string) => void }) {
+function LibraryPage({ section, data, onStart }: { section: "reading" | "listening"; data: BootstrapData; onStart: (id: string, sharedName?: string) => void }) {
   const activities = useMemo(() => data.activities.filter((item) => item.pluginId === section), [data.activities, section]);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -784,7 +788,11 @@ function LibraryPage({ section, data, onStart }: { section: "reading" | "listeni
             return <article className="library-row" key={item.id}>
               <h2 className="library-title">{title}{item.sample && <span className="sample-chip">原创演示</span>}</h2>
               <p className="library-meta">{metadata.filter(Boolean).join(" · ")}</p>
-              <button type="button" className="library-open" onClick={() => onStart(item.id)} aria-label={"开始练习：" + title}>开始练习 <Icon name="arrow" size={15} /></button>
+              <button type="button" className="library-open" onClick={(event) => {
+                const name = sharedElementName(item.id);
+                shareElement(event.currentTarget.closest(".library-row")?.querySelector(".library-title") ?? null, name);
+                onStart(item.id, name);
+              }} aria-label={"开始练习：" + title}>开始练习 <Icon name="arrow" size={15} /></button>
             </article>;
           })}
         </div>
@@ -818,7 +826,7 @@ function ProfilePage({ data, onAttempt, busy, error, onSave, pendingAttempt }: {
       <div><h2 id="learning-goals-title">学习目标</h2><p className="profile-note">目标分数、考试日期和每天的学习时间会用于安排学习计划。</p></div>
       <ProfileForm value={form} busy={busy} saved={saved} error={error} onChange={(value) => updateForm({ type: "change", value })} onSubmit={(event) => void saveGoals(event)} />
     </section>
-    <div className="data-grid"><DataStat label="最近 40 次答对" value={correct + " / " + total} icon="circle-check" tone="tone-reading" /><DataStat label="最近 40 次正确率" value={total ? percent(correct, total) + "%" : "暂无记录"} icon="chart" /><DataStat label="到期复习" value={data.dueReviews + " 道"} icon="repeat" tone="tone-review" /></div>
+    <div className="data-grid entrance"><DataStat label="最近 40 次答对" value={correct + " / " + total} icon="circle-check" tone="tone-reading" /><DataStat label="最近 40 次正确率" value={total ? percent(correct, total) + "%" : "暂无记录"} icon="chart" /><DataStat label="到期复习" value={data.dueReviews + " 道"} icon="repeat" tone="tone-review" /></div>
     <section className="profile-evidence"><div className="section-heading"><h2>听力与阅读能力证据</h2><span className="mode-pill">新题表现优先</span></div>
       {data.evidence.length ? <div className="evidence-list">{data.evidence.map((item) => <article className="evidence-row" key={item.pluginId + ":" + item.skillTag}><strong>{skillName(data.skillLabels, item.skillTag)}</strong><span>{sectionLabel[item.pluginId]} · 近 30 天独立答对 {item.recentIndependentCorrect ?? 0}/{item.recentIndependentSamples ?? 0} · 用提示 {item.recentHinted ?? 0}</span><div className="evidence-meter"><i style={{ width: percent(item.recentIndependentCorrect ?? 0, item.recentIndependentSamples ?? 0) + "%" }} /></div><span className="confidence">{item.evidenceStatus === "insufficient" ? "证据不足 · 需要基线练习" : confidenceText(item.confidence)}{item.userConfirmedCause ? " · " + item.userConfirmedCause : ""}</span></article>)}</div> : <div className="empty-callout"><Icon name="chart" /><div className="empty-callout-copy"><strong>先完成一次练习，画像才会开始形成</strong><p>一次结果只是线索；重复的新题表现才会提高判断把握。</p></div></div>}
     </section>
@@ -995,6 +1003,7 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
     const timer = window.setTimeout(() => setNoticeVisible(false), 3500);
     return () => window.clearTimeout(timer);
   }, [draft.attemptId, draft.interruption, result]);
+  const interruptionPresence = usePresence(Boolean(draft.interruption) && !result && noticeVisible, "--motion-base");
   const mock = draft.mode === "mock";
   const clockStorageKey = "ielts-exam-clock-" + draft.attemptId;
   const [clockStart, setClockStart] = useState(() => {
@@ -1259,7 +1268,7 @@ function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, busy, s
         </details>
       </div>
     </header>
-    {draft.interruption && !result && noticeVisible && <div className="notice"><Icon name="time" />A previous session was interrupted. Your answer draft has been restored.</div>}
+    {draft.interruption && interruptionPresence.mounted && <div className={"notice" + (interruptionPresence.leaving ? " is-leaving" : "")}><Icon name="time" />A previous session was interrupted. Your answer draft has been restored.</div>}
     {error && <div className="notice error"><Icon name="close" />{error}</div>}
     {(mountError || !plugin) && <div className="notice error"><Icon name="close" />{mountError || "This practice could not be opened. Please try again later."}</div>}
     {saveError && <div className="notice error"><Icon name="close" />{saveError}</div>}
@@ -1325,8 +1334,8 @@ function CausePicker({ response, question, index, skillLabels, onConfirm }: { re
     <button className="button button-soft button-small" disabled={!cause || saved || saving} onClick={() => { setSaving(true); void onConfirm(tag, cause).then((ok) => { setSaving(false); if (ok) setSaved(true); }); }}>{saved ? "已记下" : saving ? "保存中…" : "确认错因"}</button>
   </div></article>;
 }
-function CoachDrawer({ activity, question, draft, result, data, lines, loading, error, failedMessage, onClose, onSend, onRetry }: {
-  activity: PublicActivity; question: PublicActivity["questions"][number]; draft: AnswerDraft; result?: AttemptResult; data: BootstrapData; lines: CoachLine[]; loading: boolean; error: string; failedMessage: string; onClose: () => void; onSend: (text: string) => void; onRetry: () => void;
+function CoachDrawer({ activity, question, draft, result, data, lines, loading, error, failedMessage, leaving, onClose, onSend, onRetry }: {
+  activity: PublicActivity; question: PublicActivity["questions"][number]; draft: AnswerDraft; result?: AttemptResult; data: BootstrapData; lines: CoachLine[]; loading: boolean; error: string; failedMessage: string; leaving: boolean; onClose: () => void; onSend: (text: string) => void; onRetry: () => void;
 }) {
   const [input, setInput] = useState("");
   const [contextOpen, setContextOpen] = useState(false);
@@ -1338,16 +1347,16 @@ function CoachDrawer({ activity, question, draft, result, data, lines, loading, 
   const part = activity.examParts?.find((item) => item.questionIds.includes(question.id));
   const source = activity.passage?.text ?? activity.passages?.find((item) => item.id === part?.passageId)?.text ?? "听力文本只作为导师上下文，不会显示在作答页面。";
   const priorErrors = data.attempts.reduce((sum, attempt) => sum + attempt.responses.filter((item) => !item.correct && item.skillTags.some((tag) => question.skillTags.includes(tag))).length, 0);
-  useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight, behavior: "smooth" }); }, [lines, error]);
+  useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight, behavior: reducedMotion() ? "auto" : "smooth" }); }, [lines, error]);
   function send(text: string) { const message = text.trim(); if (!message || loading || !data.aiConfigured) return; onSend(message); setInput(""); setSuggestion(false); }
-  return <aside className="coach-drawer" aria-label="AI 学习导师">
+  return <aside className={"coach-drawer" + (leaving ? " is-leaving" : "")} aria-label="AI 学习导师" inert={leaving}>
     <header className="coach-header"><h2><Icon name="sparkle" />学习导师</h2><button className="icon-button" aria-label="关闭导师" onClick={onClose}><Icon name="close" /></button></header>
     <div className="coach-context"><div className="coach-context-line"><strong>当前材料：</strong>{activity.title}</div><div className="coach-context-line"><strong>当前题目：</strong>{question.prompt}</div><button className="coach-context-button" onClick={() => setContextOpen((value) => !value)}><Icon name="file" size={14} />{contextOpen ? "收起学习上下文" : "查看带入的学习上下文"}</button>
       {contextOpen && <div className="coach-context-detail">模式：{result ? "已提交复盘" : draft.mode === "mock" ? "完整模考" : "练习中"}<br />当前任务：{task ? task.title + " · " + task.reason : "自主练习"}<br />目标：听力 {data.profile.targetListening.toFixed(1)}、阅读 {data.profile.targetReading.toFixed(1)} · 每日 {data.profile.dailyMinutes} 分钟<br />当前作答：{draft.answers[question.id] || "尚未作答"}<br />提示记录：{draft.hintedQuestionIds.length ? draft.hintedQuestionIds.length + " 道题用过提示" : "尚无提示记录"}<br />相关能力：{question.skillTags.map((item) => skillName(data.skillLabels, item)).join("、")}<br />历史相似错题：{priorErrors} 道<br />能力证据：{related.length ? related.map((item) => skillName(data.skillLabels, item.skillTag) + " 独立答对 " + item.independent + "/" + item.total).join("；") : "还没有相关记录"}<br />本题结果：{response ? response.correct ? "答对" : "答错" : "尚未提交"}<br />材料片段：{source.slice(0, 360)}{source.length > 360 ? "…" : ""}</div>}
     </div>
     <div className="coach-intro">我会先看题目和你的作答记录，再一起找线索。你可以直接说卡住的地方。</div>
     <div className="coach-messages" ref={list}>{lines.length ? lines.map((line) => <div className={"coach-message " + line.role} key={line.id}>{line.role === "assistant" && <span className="coach-bot-mark"><Icon name="sparkle" size={14} /></span>}<div className="coach-bubble">{line.text}</div></div>) : loading ? <div className="coach-message assistant"><span className="coach-bot-mark"><Icon name="sparkle" size={14} /></span><div className="coach-bubble">正在加载对话…</div></div> : <p className="coach-empty">“这题我该先看哪里？”<br />“这两个选项怎么区分？”</p>}
-      {loading && lines.length > 0 && <div className="coach-message assistant"><span className="coach-bot-mark"><Icon name="sparkle" size={14} /></span><div className="coach-bubble">正在组织回复…</div></div>}
+      {loading && lines.length > 0 && <div className="coach-message assistant"><span className="coach-bot-mark"><Icon name="sparkle" size={14} /></span><div className="coach-bubble">正在组织回复<span className="typing-dots" aria-hidden="true"><i /><i /><i /></span></div></div>}
       {!data.aiConfigured && <div className="coach-setup">学习导师暂时无法回复，请稍后再试。</div>}
       {response && !response.correct && <div className="coach-suggestions"><button className="suggestion-button" onClick={() => setSuggestion(true)}><Icon name="sparkle" size={14} />和我复盘这道错题</button></div>}
       {suggestion && <div className="coach-suggestions"><button className="suggestion-button" onClick={() => send("能结合这题的文章或录音证据，解释我可能错在哪里吗？")} disabled={!data.aiConfigured || loading}><Icon name="sparkle" size={14} />根据证据分析错因</button></div>}

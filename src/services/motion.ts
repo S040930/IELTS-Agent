@@ -19,6 +19,30 @@ export function buttonOrigin(event: { detail: number; clientX: number; clientY: 
   return { x: left + width / 2, y: top + height / 2 };
 }
 
+/** Stable, CSS-ident-safe name for sharing an element across a View Transition. */
+export function sharedElementName(id: string) {
+  return "activity-" + id.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 80);
+}
+
+/** Name the clicked source element just before navigation; released automatically. */
+export function shareElement(element: Element | null, name: string) {
+  clearSharedElements();
+  if (!(element instanceof HTMLElement)) return;
+  element.dataset.sharedElement = "";
+  element.style.setProperty("view-transition-name", name);
+  window.setTimeout(() => releaseSharedElement(element), 600);
+}
+
+/** Remove any pending source/destination names before leaving a shared transition. */
+export function clearSharedElements() {
+  for (const element of document.querySelectorAll<HTMLElement>("[data-shared-element]")) releaseSharedElement(element);
+}
+
+function releaseSharedElement(element: HTMLElement) {
+  element.style.removeProperty("view-transition-name");
+  delete element.dataset.sharedElement;
+}
+
 export function createMotionController() {
   let active: {
     kind: TransitionKind;

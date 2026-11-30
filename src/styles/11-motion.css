@@ -5,12 +5,23 @@
 :root[data-transition="page"]::view-transition-group(learning-page),
 :root[data-transition="screen"]::view-transition-group(root) {
   animation-name: none;
+}
+/* 交叉淡化发生在 old/new 快照上；组规则上的 duration 不会生效。 */
+:root[data-transition="page"]::view-transition-old(learning-page),
+:root[data-transition="page"]::view-transition-new(learning-page),
+:root[data-transition="screen"]::view-transition-old(root),
+:root[data-transition="screen"]::view-transition-new(root) {
+  animation-duration: var(--motion-page);
+  animation-timing-function: var(--ease-out);
+}
+/* 共享元素（题库行 → 考前准备标题）与页面淡化保持同一节奏。 */
+:root[data-transition]::view-transition-group(*) {
   animation-duration: var(--motion-page);
   animation-timing-function: var(--ease-out);
 }
 
 /* Keep a captured mount from starting a second entrance after the transition finishes. */
-.page-main[data-transitioned] :is(.page-content:not(.exam-mode), .hero-card, .quick-links, .home-body, .data-grid, .mock-list, .review-list) {
+.page-main[data-transitioned] :is(.page-content:not(.exam-mode), .entrance) {
   animation: none;
 }
 
@@ -63,6 +74,49 @@
   animation: badge-in var(--motion-proposal) var(--ease-out) calc(var(--row-order) * var(--motion-proposal-stagger)) backwards;
 }
 @keyframes proposal-in { from { opacity: 0; transform: translateY(4px); } }
+
+/* ===== 交卷复盘：批改落笔（只作用于 has-result，作答中保持机考原样） ===== */
+.exam-shell.has-result .exam-submission-summary {
+  animation: result-summary-in var(--motion-base) var(--ease-out) both;
+}
+.exam-shell.has-result .exam-submission-summary[data-perfect] {
+  animation: result-summary-in var(--motion-base) var(--ease-out) both,
+    result-perfect var(--motion-completion) var(--ease-out) both;
+}
+@keyframes result-summary-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes result-perfect { from { background-color: #d8f0df; } }
+
+.exam-shell.has-result .exam-q.is-correct .exam-q-num,
+.exam-shell.has-result .exam-q.is-wrong .exam-q-num,
+.exam-shell.has-result .exam-cell.is-correct,
+.exam-shell.has-result .exam-cell.is-wrong,
+.exam-shell.has-result .exam-cell.is-unanswered {
+  animation: result-mark-in var(--motion-base) var(--ease-out) both;
+  animation-delay: calc(var(--result-order, 0) * 18ms);
+}
+@keyframes result-mark-in { from { color: #65717a; } }
+
+.exam-shell.has-result .exam-cell.is-correct:not(.is-current)::before,
+.exam-shell.has-result .exam-cell.is-wrong:not(.is-current)::before,
+.exam-shell.has-result .exam-cell.is-unanswered:not(.is-current)::before {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  left: 3px;
+  height: 2px;
+  background: currentColor;
+  content: "";
+  transform-origin: left center;
+  animation: result-underline var(--motion-base) var(--ease-out) both;
+  animation-delay: calc(var(--result-order, 0) * 18ms);
+}
+@keyframes result-underline { from { transform: scaleX(0); } }
+
+.exam-shell.has-result .exam-q-feedback {
+  animation: result-feedback-in var(--motion-base) var(--ease-out) both;
+  animation-delay: calc(var(--result-order, 0) * 18ms);
+}
+@keyframes result-feedback-in { from { opacity: 0; transform: translateY(2px); } }
 
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }

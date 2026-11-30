@@ -4,6 +4,9 @@ import { mountMockAudio } from "./mock-audio.mjs";
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" };
 export const text = (value = "") => String(value ?? "").replace(/[&<>"']/g, (character) => ESCAPES[character]);
 
+/* 程序化滚动同样遵循系统的减少动态效果。 */
+const scrollBehavior = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+
 export function findQuoteOffset(source, start, quote) {
   const content = String(source ?? "");
   const needle = String(quote ?? "").trim();
@@ -495,7 +498,8 @@ function feedbackMarkup(question, ctx, section) {
   const locate = section === "listening" && String(response.evidence ?? "").trim()
     ? `<button type="button" class="exam-answer-locate" data-locate-answer="${text(question.id)}">在原文中定位</button>`
     : "";
-  const summary = `<div class="exam-q-feedback ${statusClass}" role="status"><span>${text(status)}</span>${answer}</div>`;
+  const reveal = ctx.result ? ` style="--result-order:${Math.min(ctx.order?.get(question.id) ?? 0, 8)}"` : "";
+  const summary = `<div class="exam-q-feedback ${statusClass}" role="status"${reveal}><span>${text(status)}</span>${answer}</div>`;
   const explanation = `<details class="exam-q-explanation"><summary>第 ${text(number)} 题 · 查看证据与解析</summary>`
     + `<p><strong>${text(evidenceLabel)}：</strong>${text(response.evidence || "（无）")}</p>`
     + `${locate}`
@@ -678,7 +682,8 @@ function renderSingleQuestion(question, section, ctx, overrideBody) {
   const answerGroup = question.answerGroupId ? ` data-answer-group="${text(question.answerGroupId)}"` : "";
   // 填空题的锚点由内部 blank 提供，避免 article 与 blank 重复 id
   const anchor = variant === "completion" ? "" : ` id="q-${text(question.id)}"`;
-  return `<article class="exam-q${feedbackStateClass(question, ctx)}" data-question="${text(question.id)}"${anchor}${answerGroup}>`
+  const reveal = ctx.result ? ` style="--result-order:${Math.min(ctx.order?.get(question.id) ?? 0, 8)}"` : "";
+  return `<article class="exam-q${feedbackStateClass(question, ctx)}" data-question="${text(question.id)}"${anchor}${answerGroup}${reveal}>`
     + `<div class="exam-q-head"><span class="exam-q-num">${text(number)}</span><div class="exam-q-text">${bodyHtml}</div>${flag}</div>`
     + `${control}${feedbackMarkup(question, ctx, section)}</article>`;
 }
@@ -704,7 +709,8 @@ function renderMatchingMatrix(questions, ctx, allowRepeated, matchingFeatures = 
     const unique = allowRepeated ? "" : ` data-answer-group="${matchingFeatures ? "matching" : "paragraph"}-${text(questions[0]?.groupId ?? questions[0]?.id)}"`;
     const rowClass = feedbackStateClass(question, ctx);
     const details = response ? `<tr class="exam-matrix-feedback-row"><td colspan="${entries.length + 2}">${feedbackMarkup(question, ctx, "reading")}</td></tr>` : "";
-    return `<tr class="exam-q exam-matrix-row${rowClass}" data-question="${text(question.id)}" id="q-${text(question.id)}"${unique}><th scope="row" class="exam-matrix-statement"><span class="exam-q-num">${text(number)}</span><span class="exam-matrix-copy">${body}</span></th>${options}<td class="exam-matrix-flag-cell">${flag}</td></tr>${details}`;
+    const reveal = ctx.result ? ` style="--result-order:${Math.min(ctx.order?.get(question.id) ?? 0, 8)}"` : "";
+    return `<tr class="exam-q exam-matrix-row${rowClass}" data-question="${text(question.id)}" id="q-${text(question.id)}"${unique}${reveal}><th scope="row" class="exam-matrix-statement"><span class="exam-q-num">${text(number)}</span><span class="exam-matrix-copy">${body}</span></th>${options}<td class="exam-matrix-flag-cell">${flag}</td></tr>${details}`;
   }).join("");
   return `<div class="exam-matrix-scroll${matchingFeatures ? " exam-matrix-scroll-features" : ""}"><table class="exam-matrix" style="--exam-matrix-option-count:${entries.length}" aria-label="Matching answers"><thead><tr><th scope="col" class="exam-matrix-prompt" aria-label="Statement"></th>${head}<th class="exam-matrix-flag-head" aria-hidden="true"></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -807,12 +813,13 @@ function renderGroup(group, section, ctx) {
 
 function renderPalette(questions, partLabel, result, parts = [], section = "reading") {
   const responses = new Map((result?.responses ?? []).map((response) => [response.questionId, response]));
-  const cells = questions.map((question) => {
+  const cells = questions.map((question, index) => {
     const number = question.displayNumber ?? 1;
     const response = responses.get(question.id);
     const state = response ? response.correct ? " is-correct" : String(result?.answers?.[question.id] ?? "").trim() ? " is-wrong" : " is-unanswered" : "";
     const status = response ? response.correct ? ", correct" : String(result?.answers?.[question.id] ?? "").trim() ? ", incorrect" : ", unanswered" : "";
-    return `<button type="button" class="exam-cell${state}" data-jump="${text(question.id)}" data-cell="${text(question.id)}" aria-label="Go to question ${text(number)}${status}">${text(number)}</button>`;
+    const reveal = result ? ` style="--result-order:${Math.min(index, 8)}"` : "";
+    return `<button type="button" class="exam-cell${state}" data-jump="${text(question.id)}" data-cell="${text(question.id)}" aria-label="Go to question ${text(number)}${status}"${reveal}>${text(number)}</button>`;
   }).join("");
   const progress = result ? `Submitted · ${text(result.score ?? 0)} / ${text(result.total ?? questions.length)} correct` : `Answered 0 / ${text(questions.length)}`;
   return `<nav class="exam-palette" aria-label="Question navigation">`
@@ -826,7 +833,48 @@ function renderSubmissionSummary(result) {
   const total = Number(result?.total ?? result?.responses?.length ?? 0);
   const score = Number(result?.score ?? 0);
   const percent = total ? Math.round((score / total) * 100) : 0;
-  return `<div class="exam-submission-summary" role="status"><strong>已提交</strong><span>答对 ${text(score)} / ${text(total)} 题</span><span>${percent}%</span></div>`;
+  const perfect = total > 0 && score === total;
+  const label = `${perfect ? "全部答对" : "已提交"}，答对 ${score} / ${total} 题，${percent}%`;
+  return `<div class="exam-submission-summary" role="status" aria-label="${text(label)}"${perfect ? ' data-perfect=""' : ""}>`
+    + `<strong aria-hidden="true">${perfect ? "全部答对" : "已提交"}</strong>`
+    + `<span aria-hidden="true" data-summary-score data-score="${text(score)}" data-total="${text(total)}">答对 ${text(score)} / ${text(total)} 题</span>`
+    + `<span aria-hidden="true" data-summary-percent data-percent="${percent}">${percent}%</span></div>`;
+}
+
+/* 交卷复盘：顶部分数从 0 数到最终值。只改变视觉文本，读屏使用容器上的 aria-label。 */
+function revealResultSummary(root, cleanups) {
+  const summary = root.querySelector(".exam-submission-summary");
+  const score = summary?.querySelector("[data-summary-score]");
+  const percent = summary?.querySelector("[data-summary-percent]");
+  if (!score || !percent) return;
+  if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (typeof Animation !== "function" || typeof KeyframeEffect !== "function" || typeof requestAnimationFrame !== "function") return;
+  const targetScore = Number(score.dataset.score ?? 0);
+  const total = Number(score.dataset.total ?? 0);
+  const targetPercent = Number(percent.dataset.percent ?? 0);
+  const duration = 360;
+  const delay = 80;
+  const easing = getComputedStyle(document.documentElement).getPropertyValue("--ease-out").trim() || "ease-out";
+  const clock = new Animation(new KeyframeEffect(null, [], { duration, delay, easing, fill: "both" }));
+  const startedAt = performance.now();
+  let frame = 0;
+  const paint = (progress) => {
+    score.textContent = `答对 ${Math.round(targetScore * progress)} / ${total} 题`;
+    percent.textContent = `${Math.round(targetPercent * progress)}%`;
+  };
+  const tick = (now) => {
+    clock.currentTime = Math.max(0, now - startedAt);
+    const progress = clock.effect?.getComputedTiming().progress ?? 1;
+    paint(progress);
+    if (progress < 1) frame = requestAnimationFrame(tick);
+  };
+  paint(0);
+  frame = requestAnimationFrame(tick);
+  cleanups.push(() => {
+    cancelAnimationFrame(frame);
+    clock.cancel();
+    paint(1);
+  });
 }
 
 function formatClock(totalSeconds) {
@@ -992,7 +1040,7 @@ export function createExamHtml({ activity, draft, result, section = "reading", s
     ? `<div class="exam-tools-proxy" hidden aria-hidden="true">${showStudyTools ? `<button type="button" data-notes-toggle aria-expanded="false">Notes</button><button type="button" data-font-toggle aria-expanded="false">Text size</button>` : ""}${showTranscript ? `<button type="button" data-transcript-toggle aria-expanded="false">Transcript</button>` : ""}</div>`
     : "";
   const audio = renderAudioBar(activity, draft, result);
-  const questionCtx = { answers: draft?.answers ?? {}, wordLimit: null, result, resultByQuestion: new Map((result?.responses ?? []).map((response) => [response.questionId, response])) };
+  const questionCtx = { answers: draft?.answers ?? {}, wordLimit: null, result, resultByQuestion: new Map((result?.responses ?? []).map((response) => [response.questionId, response])), order: new Map(questions.map((question, index) => [question.id, index])) };
   const questionsHtml = parts.length
     ? parts.map((part, index) => `<div class="exam-part-questions" data-exam-part="${part.part}"${index ? " hidden" : ""}>${groupQuestions(questions.filter((question) => part.questionIds.includes(question.id)), section).map((group) => renderGroup(group, section, questionCtx)).join("")}</div>`).join("")
     : groups.map((group) => renderGroup(group, section, questionCtx)).join("");
@@ -1163,8 +1211,8 @@ export function mountExamBehavior(root, ctx = {}) {
       const scroller = scrollParent(mark) ?? transcriptContent;
       const rect = mark.getBoundingClientRect();
       const bounds = scroller.getBoundingClientRect();
-      scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + rect.top - bounds.top - Math.max(28, bounds.height * 0.3)), behavior: "smooth" });
-      transcriptPanel?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + rect.top - bounds.top - Math.max(28, bounds.height * 0.3)), behavior: scrollBehavior() });
+      transcriptPanel?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" });
     });
   };
   const setTranscriptLanguage = (kind, visible) => {
@@ -1571,9 +1619,9 @@ export function mountExamBehavior(root, ctx = {}) {
     const scroller = scrollParent(target);
     if (scroller) {
       const delta = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 18;
-      scroller.scrollTo({ top: Math.max(0, delta), behavior: "smooth" });
+      scroller.scrollTo({ top: Math.max(0, delta), behavior: scrollBehavior() });
     } else {
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
     }
     target.querySelector("input:not(:disabled)")?.focus({ preventScroll: true });
     cellNode(id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -1673,9 +1721,9 @@ export function mountExamBehavior(root, ctx = {}) {
       if (!head) return;
       if (groupScroller) {
         const deltaTop = head.getBoundingClientRect().top - groupScroller.getBoundingClientRect().top + groupScroller.scrollTop - 8;
-        groupScroller.scrollTo({ top: Math.max(0, deltaTop), behavior: "smooth" });
+        groupScroller.scrollTo({ top: Math.max(0, deltaTop), behavior: scrollBehavior() });
       } else {
-        head.scrollIntoView({ behavior: "smooth", block: "start" });
+        head.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
       }
     };
     add(prevGroup, "click", () => goGroup(-1));
@@ -1862,8 +1910,8 @@ export function mountExamBehavior(root, ctx = {}) {
         if (part) selectPart(part.part);
         const scroller = scrollParent(range.startContainer);
         const rect = range.getBoundingClientRect();
-        if (scroller) scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + rect.top - scroller.getBoundingClientRect().top - scroller.clientHeight / 2), behavior: "smooth" });
-        else window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - window.innerHeight / 2), behavior: "smooth" });
+        if (scroller) scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + rect.top - scroller.getBoundingClientRect().top - scroller.clientHeight / 2), behavior: scrollBehavior() });
+        else window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - window.innerHeight / 2), behavior: scrollBehavior() });
         window.getSelection()?.removeAllRanges();
         window.getSelection()?.addRange(range);
       }
@@ -2030,6 +2078,8 @@ export function mountExamBehavior(root, ctx = {}) {
     for (const node of root.querySelectorAll("[data-question]")) observer.observe(node);
     cleanups.push(() => observer?.disconnect());
   }
+
+  if (hasResult) revealResultSummary(root, cleanups);
 
   return () => {
     for (const dispose of cleanups.splice(0)) dispose();
