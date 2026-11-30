@@ -191,6 +191,23 @@ test("local accounts isolate profiles, learning history and model usage", async 
   assert.deepEqual((await request("/api/speaking/sessions", b)).body.sessions, []);
   assert.equal((await request("/api/speaking/sessions/" + record.id, b)).status, 404);
 
+  const rating = { band: null, note: "证据不足" };
+  const feedback = { advice: "补充具体细节", quote: "", revision: "", criteria: { fluency: rating, grammar: rating, vocabulary: rating, pronunciation: rating } };
+  await request("/api/speaking/sessions", a, "POST", { ...record, id: crypto.randomUUID(), feedback });
+  const autoMemory = (await request("/api/memory", a)).body.memories[0];
+  assert.equal(autoMemory.source, "speaking");
+  const toggle = await request("/api/memory/" + autoMemory.id, a, "PUT", { ...autoMemory, active: false });
+  assert.equal(toggle.body.source, "speaking");
+  assert.equal(toggle.body.sourceId, autoMemory.sourceId);
+  const edit = await request("/api/memory/" + autoMemory.id, a, "PUT", { ...autoMemory, content: "我确认的学习策略" });
+  assert.equal(edit.body.source, "user");
+  assert.equal((await request("/api/memory-settings", a, "PUT", { enabled: "no" })).status, 400);
+  assert.equal((await request("/api/memory-settings", a, "PUT", { enabled: false })).status, 200);
+  assert.equal((await request("/api/memory", a)).body.autoSave, false);
+  assert.equal((await request("/api/memory", b)).body.autoSave, true);
+  await request("/api/speaking/sessions", a, "POST", { ...record, id: crypto.randomUUID(), feedback });
+  assert.equal((await request("/api/memory", a)).body.memories.length, 1);
+
   const answer = await request("/api/speaking/sdp", a, "POST", offer);
   assert.equal(answer.status, 200);
   const voicePath = "/api/speaking/calls/" + answer.headers.get("x-ielts-call-id") + "/usage";

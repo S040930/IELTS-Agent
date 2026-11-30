@@ -72,7 +72,8 @@ export class SpeakingCall {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
       if (this.closed) { stream.getTracks().forEach(track => track.stop()); return; }
       this.stream = stream;
-      this.memories = (await api.speakingContext(this.topic.title)).memories;
+      try { this.memories = (await api.speakingContext(this.topic.title)).memories; }
+      catch { this.memories = []; }
       if (this.closed) return;
       const peer = new RTCPeerConnection();
       this.peer = peer;
@@ -132,7 +133,7 @@ export class SpeakingCall {
     if (this.closed || this.configured || this.peer?.connectionState !== "connected" || this.eventsChannel?.readyState !== "open") return;
     this.configured = true;
     this.send("session.update", { session: {
-      modalities: ["text", "audio"], instructions: examinerInstructions(this.part, this.topic) + memoryContext(this.memories),
+      modalities: ["text", "audio"], instructions: examinerInstructions(this.part, this.topic),
       input_audio_transcription: { model: "qwen3-asr-flash-realtime" },
       turn_detection: this.part === 2 ? null : { type: "server_vad", silence_duration_ms: 900 },
     } });

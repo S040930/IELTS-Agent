@@ -1,4 +1,4 @@
-import { speakingMemory, type LearningMemory } from "../src/shared/memory.js";
+import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
 import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -70,17 +70,39 @@ export class LearningStore {
       const result = this.database.prepare(`INSERT INTO speaking_sessions (id, part, topic, ended_at, record_json)
         VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`).run(record.id, record.part, record.topic, record.endedAt, JSON.stringify(record));
       const memory = speakingMemory(record);
-      if (result.changes && memory) this.saveMemory(memory);
+      if (result.changes && memory && this.memoryAutoSave() && this.memoryCount() < MEMORY_LIMIT) this.writeMemory(memory);
       this.database.exec("COMMIT");
     } catch (error) { this.database.exec("ROLLBACK"); throw error; }
   }
 
   memories(): LearningMemory[] {
-    return this.database.prepare("SELECT record_json FROM learning_memories WHERE user_id=?").all(this.learnerId)
+    return this.database.prepare("SELECT record_json FROM learning_memories WHERE user_id=? ORDER BY json_extract(record_json, '$.updatedAt') DESC, id LIMIT 100").all(this.learnerId)
       .map(row => JSON.parse(String(row.record_json)) as LearningMemory);
   }
 
+  private memoryCount(): number {
+    return Number(this.database.prepare("SELECT count(*) AS count FROM learning_memories WHERE user_id=?").get(this.learnerId)!.count);
+  }
+
+  memoryAutoSave(): boolean {
+    return this.database.prepare("SELECT enabled FROM memory_settings WHERE user_id=?").get(this.learnerId)?.enabled !== 0;
+  }
+
+  setMemoryAutoSave(enabled: boolean): void {
+    this.database.prepare("INSERT INTO memory_settings (user_id, enabled) VALUES (?,?) ON CONFLICT (user_id) DO UPDATE SET enabled=excluded.enabled").run(this.learnerId, Number(enabled));
+  }
+
   saveMemory(memory: LearningMemory): void {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.database.prepare("SELECT id FROM learning_memories WHERE user_id=? AND id=?").get(this.learnerId, memory.id);
+      if (!existing && this.memoryCount() >= MEMORY_LIMIT) throw new StoreError("学习记忆已达 100 条，请先删除不再需要的记忆。");
+      this.writeMemory(memory);
+      this.database.exec("COMMIT");
+    } catch (error) { this.database.exec("ROLLBACK"); throw error; }
+  }
+
+  private writeMemory(memory: LearningMemory): void {
     this.database.prepare(`INSERT INTO learning_memories (user_id,id,record_json) VALUES (?,?,?)
       ON CONFLICT (user_id,id) DO UPDATE SET record_json=excluded.record_json`).run(this.learnerId, memory.id, JSON.stringify(memory));
   }
@@ -103,6 +125,7 @@ export class LearningStore {
     this.database = new DatabaseSync(databasePath);
     this.database.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
     this.database.exec(`
+      CREATE TABLE IF NOT EXISTS memory_settings (user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS learning_memories (
         user_id TEXT NOT NULL, id TEXT NOT NULL, record_json TEXT NOT NULL,
         PRIMARY KEY (user_id, id)
