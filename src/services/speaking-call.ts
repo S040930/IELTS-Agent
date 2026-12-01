@@ -1,4 +1,5 @@
 import { memoryContext, type LearningMemory } from "../shared/memory.js";
+import { getLocale, t } from "../i18n/index.js";
 import { parseFeedback, type SpeakingFeedback, type SpeakingLine, type SpeakingPart } from "../shared/speaking.js";
 import { api } from "./api.js";
 import { examinerInstructions, feedbackInstructions, type SpeakingTopic } from "./speaking-topics.js";
@@ -53,7 +54,7 @@ export class SpeakingCall {
   }
 
   private send(type: string, data: Record<string, unknown> = {}) {
-    if (this.eventsChannel?.readyState !== "open") throw new Error("实时事件通道已关闭。");
+    if (this.eventsChannel?.readyState !== "open") throw new Error(t("speaking.error.channelClosed"));
     this.eventsChannel.send(JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }));
   }
 
@@ -67,12 +68,12 @@ export class SpeakingCall {
 
   async start() {
     try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") throw new Error("请用支持 WebRTC 的浏览器，通过 HTTPS 或 localhost 打开口语练习。");
-      this.limit(45_000, () => this.complete(null, "连接超时，请检查网络与麦克风权限后重试。"));
+      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") throw new Error(t("speaking.error.unsupported"));
+      this.limit(45_000, () => this.complete(null, t("speaking.error.connectTimeout")));
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
       if (this.closed) { stream.getTracks().forEach(track => track.stop()); return; }
       this.stream = stream;
-      try { this.memories = (await api.speakingContext(this.topic.title)).memories; }
+      try { this.memories = (await api.speakingContext(t(this.topic.titleKey))).memories; }
       catch { this.memories = []; }
       if (this.closed) return;
       const peer = new RTCPeerConnection();
@@ -82,13 +83,13 @@ export class SpeakingCall {
       peer.ondatachannel = ({ channel }) => this.bind(channel);
       this.bind(peer.createDataChannel("oai-events"));
       peer.onconnectionstatechange = () => {
-        if (["disconnected", "failed", "closed"].includes(peer.connectionState)) this.complete(null, "通话连接中断。");
+        if (["disconnected", "failed", "closed"].includes(peer.connectionState)) this.complete(null, t("speaking.error.disconnected"));
         else this.initialize();
       };
       await peer.setLocalDescription(await peer.createOffer());
       if (peer.iceGatheringState !== "complete") {
         await new Promise<void>((resolve, reject) => {
-          const cancel = () => reject(new Error("连接已取消。"));
+          const cancel = () => reject(new Error(t("speaking.error.cancelled")));
           if (this.closed) return cancel();
           this.controller.signal.addEventListener("abort", cancel, { once: true });
           peer.onicegatheringstatechange = () => {
@@ -103,9 +104,9 @@ export class SpeakingCall {
       this.usageCallId = callId ?? undefined;
       if (!this.closed) await peer.setRemoteDescription({ type: "answer", sdp: answer.trim().replace(/\r?\n/g, "\r\n") + "\r\n" });
     } catch (error) {
-      const reason = error instanceof Error ? error : new Error("无法开始语音练习。");
-      const message = reason.name === "NotAllowedError" ? "麦克风权限被拒绝，请在浏览器中允许后重试。"
-        : reason.name === "NotFoundError" ? "未找到麦克风，请连接设备后重试。" : reason.message;
+      const reason = error instanceof Error ? error : new Error(t("speaking.error.startFailed"));
+      const message = reason.name === "NotAllowedError" ? t("speaking.error.micDenied")
+        : reason.name === "NotFoundError" ? t("speaking.error.micMissing") : reason.message;
       this.complete(null, message);
     }
   }
@@ -113,7 +114,7 @@ export class SpeakingCall {
   private bind(channel: RTCDataChannel) {
     this.channels.add(channel);
     channel.onopen = () => this.initialize();
-    channel.onclose = () => { if (channel === this.eventsChannel) this.complete(null, "实时事件通道已关闭。"); };
+    channel.onclose = () => { if (channel === this.eventsChannel) this.complete(null, t("speaking.error.channelClosed")); };
     channel.onmessage = ({ data }) => {
       if (this.closed) return;
       let event: ModelEvent;
@@ -125,7 +126,7 @@ export class SpeakingCall {
           this.eventsChannel = channel;
           this.initialize();
         } else this.receive(event);
-      } catch { this.complete(null, "实时事件处理失败，请重新开始练习。"); }
+      } catch { this.complete(null, t("speaking.error.eventFailed")); }
     };
   }
 
@@ -141,7 +142,7 @@ export class SpeakingCall {
 
   private receive(event: ModelEvent) {
     const type = event.type;
-    if (type === "error") { this.complete(null, "实时模型未能完成本次请求。"); return; }
+    if (type === "error") { this.complete(null, t("speaking.error.modelFailed")); return; }
     if (type === "session.updated") {
       if (this.reviewStep === "configure") {
         this.reviewStep = "respond";
@@ -158,7 +159,7 @@ export class SpeakingCall {
     }
     if (type === "input_audio_buffer.speech_started") {
       this.learnerSpeaking = true;
-      if (this.phase === "speaking") this.events.status("正在听你说");
+      if (this.phase === "speaking") this.events.status(t("speaking.status.listening"));
     }
     if (type === "input_audio_buffer.speech_stopped") this.learnerSpeaking = false;
     if (type === "input_audio_buffer.committed") {
@@ -191,8 +192,8 @@ export class SpeakingCall {
       if (event.response.status === "completed") {
         try { feedback = parseFeedback(JSON.parse(this.reviewText.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ""))); } catch { /* Preserve the transcript if the model returns incomplete JSON. */ }
       }
-      this.complete(feedback, feedback ? "" : "模型未返回完整反馈。");
-    } else if (this.phase === "speaking") this.events.status("轮到你了");
+      this.complete(feedback, feedback ? "" : t("speaking.error.noFeedback"));
+    } else if (this.phase === "speaking") this.events.status(t("speaking.status.yourTurn"));
     else this.configureReviewWhenReady();
   }
 
@@ -211,7 +212,7 @@ export class SpeakingCall {
     } else return;
     this.captions.set(id, { id, role: learner ? "learner" : "examiner", text });
     this.events.lines([...this.captions.values()]);
-    if (examiner && this.phase === "speaking") this.events.status("考官提问中");
+    if (examiner && this.phase === "speaking") this.events.status(t("speaking.status.examiner"));
   }
 
   async beginSpeaking() {
@@ -229,8 +230,8 @@ export class SpeakingCall {
         this.pendingResponse = true;
         this.send("response.create");
       }
-      this.events.status(this.part === 2 ? "正在听你陈述" : "等待考官提问");
-    } catch { this.complete(null, "无法开启麦克风音轨。"); }
+      this.events.status(t(this.part === 2 ? "speaking.status.part2" : "speaking.status.waitingExaminer"));
+    } catch { this.complete(null, t("speaking.error.trackFailed")); }
   }
 
   mute(value: boolean) {
@@ -256,7 +257,7 @@ export class SpeakingCall {
     this.setPhase("reviewing");
     this.reviewStep = "drain";
     for (const track of this.stream?.getTracks() ?? []) track.stop();
-    this.limit(30_000, () => this.complete(null, "反馈生成超时。"));
+    this.limit(30_000, () => this.complete(null, t("speaking.error.feedbackTimeout")));
     try {
       if (this.part === 2 || this.learnerSpeaking) {
         this.waitingCommit = true;
@@ -264,13 +265,13 @@ export class SpeakingCall {
       }
       if (this.activeResponse) this.send("response.cancel");
       this.configureReviewWhenReady();
-    } catch { this.complete(null, "未能连接到模型生成反馈。"); }
+    } catch { this.complete(null, t("speaking.error.feedbackConnect")); }
   }
 
   private configureReviewWhenReady() {
     if (this.reviewStep !== "drain" || this.activeResponse || this.pendingResponse || this.waitingCommit || this.pendingTranscripts.size) return;
     this.reviewStep = "configure";
-    this.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: feedbackInstructions + memoryContext(this.memories) } });
+    this.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: feedbackInstructions(getLocale()) + memoryContext(this.memories) } });
   }
 
   private complete(feedback: SpeakingFeedback | null, reason: string) {
@@ -290,7 +291,7 @@ export class SpeakingCall {
     this.events.finished(lines, feedback, reason);
   }
 
-  interrupt() { this.complete(null, "练习已中断。"); }
+  interrupt() { this.complete(null, t("speaking.error.interrupted")); }
 
   private close() {
     if (this.closed) return;

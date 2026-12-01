@@ -22,16 +22,21 @@ function readingCounts(pools: Activity[][]): number[][] {
   return combinations;
 }
 
-export function listCompleteMocks(activities: Activity[]): MockAvailability[] {
+export function listCompleteMocks(activities: Activity[], locale: "zh" | "en" = "zh"): MockAvailability[] {
+  const english = locale === "en";
   return (["listening", "reading"] as const).map((section) => {
     const pools = candidates(section, activities);
     const ready = pools.every((pool) => pool.length > 0) && (section === "listening" || readingCounts(pools).length > 0);
     const missing = pools.flatMap((pool, index) => pool.length ? [] : [`${section === "reading" ? "Passage" : "Part"} ${index + 1}`]);
     return {
-      section, title: "组合模拟卷", ready, questions: ready ? 40 : 0, expected: 40,
+      section, title: english ? "Combination paper" : "组合模拟卷", ready, questions: ready ? 40 : 0, expected: 40,
       message: ready
-        ? `${section === "reading" ? "3 篇文章 · 60 分钟" : "4 段录音 · 单次播放 · 2 分钟检查"}，从现有题库组合 40 题。`
-        : missing.length ? `缺少可用于机考的完整材料：${missing.join("、")}。` : "现有阅读材料无法组合为 40 题。",
+        ? english
+          ? `${section === "reading" ? "3 passages · 60 minutes" : "4 recordings · played once · 2 minutes to check"}; 40 questions assembled from the library.`
+          : `${section === "reading" ? "3 篇文章 · 60 分钟" : "4 段录音 · 单次播放 · 2 分钟检查"}，从现有题库组合 40 题。`
+        : missing.length
+          ? english ? `Complete computer-test materials are missing: ${missing.join(", ")}.` : `缺少可用于机考的完整材料：${missing.join("、")}。`
+          : english ? "The available reading materials cannot form a 40-question paper." : "现有阅读材料无法组合为 40 题。",
     };
   });
 }

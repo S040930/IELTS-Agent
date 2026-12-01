@@ -170,7 +170,7 @@ export class LearningStore {
       CREATE TABLE IF NOT EXISTS plan_tasks (
         id TEXT PRIMARY KEY, date TEXT NOT NULL, activity_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
         kind TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, minutes INTEGER NOT NULL,
-        reason TEXT NOT NULL, review_question_ids_json TEXT NOT NULL DEFAULT '[]', question_ids_json TEXT NOT NULL DEFAULT '[]',
+        reason TEXT NOT NULL, reason_en TEXT, review_question_ids_json TEXT NOT NULL DEFAULT '[]', question_ids_json TEXT NOT NULL DEFAULT '[]',
         focus_skill_tag TEXT, question_kind TEXT, locked INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
         revision TEXT NOT NULL
       );
@@ -200,6 +200,7 @@ export class LearningStore {
     ensureColumn("plan_tasks", "question_ids_json", "TEXT NOT NULL DEFAULT '[]'");
     ensureColumn("plan_tasks", "focus_skill_tag", "TEXT");
     ensureColumn("plan_tasks", "question_kind", "TEXT");
+    ensureColumn("plan_tasks", "reason_en", "TEXT");
     ensureColumn("plan_proposals", "plan_date", "TEXT");
     // Legacy seven-day tasks have no selected question IDs, so they cannot be safely resumed as adaptive units.
     this.database.prepare("UPDATE plan_tasks SET status='expired' WHERE status='pending' AND question_ids_json='[]'").run();
@@ -514,11 +515,11 @@ export class LearningStore {
     try {
       const existing = this.database.prepare("SELECT id FROM plan_tasks WHERE id=? AND locked=1");
       const insert = this.database.prepare(`INSERT OR REPLACE INTO plan_tasks
-        (id,date,activity_id,plugin_id,kind,title,description,minutes,reason,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT locked FROM plan_tasks WHERE id=?),0),COALESCE((SELECT status FROM plan_tasks WHERE id=?),'pending'),?)`);
+        (id,date,activity_id,plugin_id,kind,title,description,minutes,reason,reason_en,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT locked FROM plan_tasks WHERE id=?),0),COALESCE((SELECT status FROM plan_tasks WHERE id=?),'pending'),?)`);
       for (const item of tasks) {
         if (existing.get(item.id)) continue;
-        insert.run(item.id,item.date,item.activityId,item.pluginId,item.kind,item.title,item.description,item.minutes,item.reason,JSON.stringify(item.reviewQuestionIds ?? []),JSON.stringify(item.questionIds ?? []),item.focusSkillTag ?? null,item.questionKind ?? null,item.id,item.id,revision);
+        insert.run(item.id,item.date,item.activityId,item.pluginId,item.kind,item.title,item.description,item.minutes,item.reason,item.reasonEn ?? null,JSON.stringify(item.reviewQuestionIds ?? []),JSON.stringify(item.questionIds ?? []),item.focusSkillTag ?? null,item.questionKind ?? null,item.id,item.id,revision);
       }
       this.database.exec("COMMIT;");
     } catch (error) { this.database.exec("ROLLBACK;"); throw error; }
@@ -534,13 +535,13 @@ export class LearningStore {
   }
 
   plan(today = this.today()): PlanTask[] {
-    return this.planRows(`SELECT id,date,activity_id AS activityId,plugin_id AS pluginId,kind,title,description,minutes,reason,
+    return this.planRows(`SELECT id,date,activity_id AS activityId,plugin_id AS pluginId,kind,title,description,minutes,reason,reason_en AS reasonEn,
       review_question_ids_json AS reviewQuestionIdsJson,question_ids_json AS questionIdsJson,focus_skill_tag AS focusSkillTag,question_kind AS questionKind,locked,status
       FROM plan_tasks WHERE date=? ORDER BY kind DESC,id`, today);
   }
 
   overduePlanTasks(today = this.today()): PlanTask[] {
-    return this.planRows(`SELECT id,date,activity_id AS activityId,plugin_id AS pluginId,kind,title,description,minutes,reason,
+    return this.planRows(`SELECT id,date,activity_id AS activityId,plugin_id AS pluginId,kind,title,description,minutes,reason,reason_en AS reasonEn,
       review_question_ids_json AS reviewQuestionIdsJson,question_ids_json AS questionIdsJson,focus_skill_tag AS focusSkillTag,question_kind AS questionKind,locked,status
       FROM plan_tasks WHERE date<? AND status='pending' ORDER BY date,id LIMIT 80`, today);
   }
@@ -640,10 +641,10 @@ export class LearningStore {
       this.database.prepare("UPDATE plan_tasks SET status='expired' WHERE date<? AND status='pending'").run(planDate);
       this.database.prepare("DELETE FROM plan_tasks WHERE date=? AND locked=0 AND status='pending'").run(planDate);
       const insert = this.database.prepare(`INSERT INTO plan_tasks
-        (id,date,activity_id,plugin_id,kind,title,description,minutes,reason,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,'pending',?)`);
+        (id,date,activity_id,plugin_id,kind,title,description,minutes,reason,reason_en,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'pending',?)`);
       const revision = utcNow();
-      for (const item of tasks) insert.run(item.id,item.date,item.activityId,item.pluginId,item.kind,item.title,item.description,item.minutes,item.reason,JSON.stringify(item.reviewQuestionIds ?? []),JSON.stringify(item.questionIds ?? []),item.focusSkillTag ?? null,item.questionKind ?? null,revision);
+      for (const item of tasks) insert.run(item.id,item.date,item.activityId,item.pluginId,item.kind,item.title,item.description,item.minutes,item.reason,item.reasonEn ?? null,JSON.stringify(item.reviewQuestionIds ?? []),JSON.stringify(item.questionIds ?? []),item.focusSkillTag ?? null,item.questionKind ?? null,revision);
       const updated = this.database.prepare("UPDATE plan_proposals SET status='confirmed', updated_at=? WHERE singleton=1 AND id=? AND status='ready'").run(revision, id);
       if (Number(updated.changes) !== 1) { this.database.exec("ROLLBACK;"); return false; }
       this.database.exec("COMMIT;");
@@ -654,7 +655,7 @@ export class LearningStore {
   setPlanTask(id: string, changes: { locked?: boolean; status?: "pending" | "done" }): PlanTask | undefined {
     if (changes.locked !== undefined) this.database.prepare("UPDATE plan_tasks SET locked=? WHERE id=?").run(Number(changes.locked), id);
     if (changes.status !== undefined) this.database.prepare("UPDATE plan_tasks SET status=? WHERE id=?").run(changes.status, id);
-    return this.planRows(`SELECT id,date,activity_id AS activityId,plugin_id AS pluginId,kind,title,description,minutes,reason,
+    return this.planRows(`SELECT id,date,activity_id AS activityId,plugin_id AS pluginId,kind,title,description,minutes,reason,reason_en AS reasonEn,
       review_question_ids_json AS reviewQuestionIdsJson,question_ids_json AS questionIdsJson,focus_skill_tag AS focusSkillTag,question_kind AS questionKind,locked,status
       FROM plan_tasks WHERE id=? LIMIT 1`, id)[0];
   }

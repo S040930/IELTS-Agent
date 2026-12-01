@@ -487,23 +487,23 @@ function feedbackMarkup(question, ctx, section) {
   const expected = feedbackOption(question, response);
   const itemCorrect = response.correct || (question.answerGroupId && selected && expected?.option === selected);
   const status = itemCorrect
-    ? (response.correct ? "正确" : "本题答案正确，题组未全对")
-    : selected ? "错误" : "未作答";
+    ? (response.correct ? "Correct" : "Answer correct; group incomplete")
+    : selected ? "Incorrect" : "Unanswered";
   const statusClass = itemCorrect ? "is-correct" : selected ? "is-wrong" : "is-unanswered";
   const answer = !itemCorrect || !selected
-    ? `<span class="exam-feedback-answer">正确答案：${text(displayAnswer(question, response.correctAnswer))}</span>`
+    ? `<span class="exam-feedback-answer">Correct answer: ${text(displayAnswer(question, response.correctAnswer))}</span>`
     : "";
   const number = question.displayNumber ?? "";
-  const evidenceLabel = section === "listening" ? "录音内容" : "文章证据";
+  const evidenceLabel = section === "listening" ? "Recording" : "Passage evidence";
   const locate = section === "listening" && String(response.evidence ?? "").trim()
-    ? `<button type="button" class="exam-answer-locate" data-locate-answer="${text(question.id)}">在原文中定位</button>`
+    ? `<button type="button" class="exam-answer-locate" data-locate-answer="${text(question.id)}">Locate in text</button>`
     : "";
   const reveal = ctx.result ? ` style="--result-order:${Math.min(ctx.order?.get(question.id) ?? 0, 8)}"` : "";
   const summary = `<div class="exam-q-feedback ${statusClass}" role="status"${reveal}><span>${text(status)}</span>${answer}</div>`;
-  const explanation = `<details class="exam-q-explanation"><summary>第 ${text(number)} 题 · 查看证据与解析</summary>`
-    + `<p><strong>${text(evidenceLabel)}：</strong>${text(response.evidence || "（无）")}</p>`
+  const explanation = `<details class="exam-q-explanation"><summary>Question ${text(number)} · View evidence and explanation</summary>`
+    + `<p><strong>${text(evidenceLabel)}: </strong>${text(response.evidence || "(None)")}</p>`
     + `${locate}`
-    + `<p><strong>解析：</strong>${text(response.explanation || "（无）")}</p></details>`;
+    + `<p><strong>Explanation: </strong>${text(response.explanation || "(None)")}</p></details>`;
   return summary + explanation;
 }
 
@@ -577,7 +577,7 @@ function listBlock(group) {
   const title = group.title || (variant === "slot-group" ? "Options" : "List of Answers");
   if (!hasText) {
     // 段落题（paragraph-strip）的选项本来就只有段落字母，属于正常考法，无需提示。
-    const note = variant === "paragraph-strip" ? "" : `<p class="exam-listbox-note">列表项仅显示字母（源数据缺少完整列表文本）。</p>`;
+    const note = variant === "paragraph-strip" ? "" : `<p class="exam-listbox-note">List items show letters only (the source data is missing the full list text).</p>`;
     return `<div class="exam-listbox exam-listbox-letters"><div class="exam-listbox-title">${text(title)}</div>`
       + `<div class="exam-letters">${entries.map((entry) => `<span class="exam-letter-tag">${text(entry.letter)}</span>`).join("")}</div>`
       + `${note}</div>`;
@@ -592,7 +592,7 @@ function blankMarkup(question, number, limit, ctx, showNumber = true) {
   const response = ctx.resultByQuestion?.get(question.id);
   const state = response ? response.correct ? "correct" : value.trim() ? "wrong" : "unanswered" : "";
   const answerKey = state && state !== "correct" && response?.correctAnswer
-    ? `<span class="exam-inline-answer-key">正确答案：${text(response.correctAnswer)}</span>`
+    ? `<span class="exam-inline-answer-key">Correct answer: ${text(response.correctAnswer)}</span>`
     : "";
   const count = limit
     ? `<span class="exam-count" data-count-for="${text(question.id)}" hidden aria-hidden="true">0/${limit.maxWords}</span>`
@@ -834,10 +834,10 @@ function renderSubmissionSummary(result) {
   const score = Number(result?.score ?? 0);
   const percent = total ? Math.round((score / total) * 100) : 0;
   const perfect = total > 0 && score === total;
-  const label = `${perfect ? "全部答对" : "已提交"}，答对 ${score} / ${total} 题，${percent}%`;
+  const label = `${perfect ? "All correct" : "Submitted"}, ${score} / ${total} correct, ${percent}%`;
   return `<div class="exam-submission-summary" role="status" aria-label="${text(label)}"${perfect ? ' data-perfect=""' : ""}>`
-    + `<strong aria-hidden="true">${perfect ? "全部答对" : "已提交"}</strong>`
-    + `<span aria-hidden="true" data-summary-score data-score="${text(score)}" data-total="${text(total)}">答对 ${text(score)} / ${text(total)} 题</span>`
+    + `<strong aria-hidden="true">${perfect ? "All correct" : "Submitted"}</strong>`
+    + `<span aria-hidden="true" data-summary-score data-score="${text(score)}" data-total="${text(total)}">${text(score)} / ${text(total)} correct</span>`
     + `<span aria-hidden="true" data-summary-percent data-percent="${percent}">${percent}%</span></div>`;
 }
 
@@ -859,7 +859,7 @@ function revealResultSummary(root, cleanups) {
   const startedAt = performance.now();
   let frame = 0;
   const paint = (progress) => {
-    score.textContent = `答对 ${Math.round(targetScore * progress)} / ${total} 题`;
+    score.textContent = `${Math.round(targetScore * progress)} / ${total} correct`;
     percent.textContent = `${Math.round(targetPercent * progress)}%`;
   };
   const tick = (now) => {
@@ -952,7 +952,7 @@ function renderPassage(activity, section) {
 
 function displayAnswer(question, value) {
   const raw = String(value ?? "");
-  if (!raw) return "未作答";
+  if (!raw) return "Unanswered";
   return question?.optionLabels?.[raw] ?? raw;
 }
 
@@ -966,9 +966,9 @@ function renderReport({ activity, result, section, skillLabels }) {
   const wrong = responses.filter((response) => !response.correct && String(response.selected ?? "").trim()).length;
   const hinted = responses.filter((response) => !response.independent).length;
   const usedSeconds = Object.values(result.questionTimeSeconds ?? {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
-  const modeLabel = result.mode === "mock" ? "完整模考" : result.mode === "review" ? "错题复习" : "专项练习";
+  const modeLabel = result.mode === "mock" ? "Full mock test" : result.mode === "review" ? "Mistake review" : "Focused practice";
   const sectionLabel = section === "listening" ? "Listening" : "Reading";
-  const evidenceLabel = section === "listening" ? "录音内容" : "文章证据";
+  const evidenceLabel = section === "listening" ? "Recording" : "Passage evidence";
   const skillRows = new Map();
   for (const response of responses) {
     const tag = response.skillTags?.[0] ?? "general";
@@ -983,30 +983,30 @@ function renderReport({ activity, result, section, skillLabels }) {
     const unansweredResponse = !String(response.selected ?? "").trim();
     const rowState = response.correct ? "is-correct" : unansweredResponse ? "is-unanswered" : "is-wrong";
     const mark = response.correct
-      ? `<span class="exam-mark is-correct" aria-label="答对">✔</span>`
+      ? `<span class="exam-mark is-correct" aria-label="Correct">✔</span>`
       : unansweredResponse
-        ? `<span class="exam-mark is-unanswered" aria-label="未作答">—</span>`
-        : `<span class="exam-mark is-wrong" aria-label="答错">✘</span>`;
-    const detail = `<tr class="exam-detail-row"><td colspan="4"><details${response.correct ? "" : " open"}><summary>第 ${text(number)} 题${response.independent ? "" : " · 使用过提示"} · 展开证据与解析</summary>`
-      + `<p><strong>${text(evidenceLabel)}：</strong>${text(response.evidence || "（无）")}</p>`
-      + `<p><strong>解析：</strong>${text(response.explanation || "（无）")}</p></details></td></tr>`;
+        ? `<span class="exam-mark is-unanswered" aria-label="Unanswered">—</span>`
+        : `<span class="exam-mark is-wrong" aria-label="Incorrect">✘</span>`;
+    const detail = `<tr class="exam-detail-row"><td colspan="4"><details${response.correct ? "" : " open"}><summary>Question ${text(number)}${response.independent ? "" : " · Hint used"} · Show evidence and explanation</summary>`
+      + `<p><strong>${text(evidenceLabel)}: </strong>${text(response.evidence || "(None)")}</p>`
+      + `<p><strong>Explanation: </strong>${text(response.explanation || "(None)")}</p></details></td></tr>`;
     return `<tr class="${rowState}"><td class="exam-td-num">${text(number)}</td><td>${text(displayAnswer(question, response.selected))}</td><td>${text(displayAnswer(question, response.correctAnswer))}</td><td>${mark}</td></tr>${detail}`;
   }).join("");
-  return `<section class="exam-report" aria-label="练习报告">`
-    + `<header class="exam-report-head"><div class="exam-report-id"><span class="exam-report-brand">IELTS Practice Report</span><span class="exam-report-meta">${text(sectionLabel)} · ${text(modeLabel)} · ${new Date().toLocaleDateString("zh-CN")}</span><span class="exam-report-title">${text(activity?.title ?? "")}</span></div>`
+  return `<section class="exam-report" aria-label="Practice report">`
+    + `<header class="exam-report-head"><div class="exam-report-id"><span class="exam-report-brand">IELTS Practice Report</span><span class="exam-report-meta">${text(sectionLabel)} · ${text(modeLabel)} · ${new Date().toLocaleDateString("en-GB")}</span><span class="exam-report-title">${text(activity?.title ?? "")}</span></div>`
     + `<div class="exam-report-score"><strong>${text(score)}</strong><span>/ ${text(total)}</span><em>${percentValue}%</em></div></header>`
-    + `<div class="exam-report-stats"><div class="exam-stat"><span>答对</span><strong>${text(score)}</strong></div>`
-    + `<div class="exam-stat"><span>答错</span><strong>${text(wrong)}</strong></div>`
-    + `<div class="exam-stat"><span>未作答</span><strong>${text(unanswered)}</strong></div>`
-    + `<div class="exam-stat"><span>用过提示</span><strong>${text(hinted)}</strong></div>`
-    + `<div class="exam-stat"><span>用时</span><strong>${text(formatClock(usedSeconds))}</strong></div></div>`
+    + `<div class="exam-report-stats"><div class="exam-stat"><span>Correct</span><strong>${text(score)}</strong></div>`
+    + `<div class="exam-stat"><span>Incorrect</span><strong>${text(wrong)}</strong></div>`
+    + `<div class="exam-stat"><span>Unanswered</span><strong>${text(unanswered)}</strong></div>`
+    + `<div class="exam-stat"><span>Hints used</span><strong>${text(hinted)}</strong></div>`
+    + `<div class="exam-stat"><span>Time</span><strong>${text(formatClock(usedSeconds))}</strong></div></div>`
     + `<div class="exam-skills">${[...skillRows.values()].map((row) => {
       const label = skillLabels?.[row.tag] ?? row.tag;
       const ratio = row.total ? Math.round((row.correct / row.total) * 100) : 0;
       return `<div class="exam-skill-row"><span class="exam-skill-label">${text(label)}</span><span class="exam-skill-meter"><i style="width:${ratio}%"></i></span><span class="exam-skill-value">${text(row.correct)}/${text(row.total)}</span></div>`;
     }).join("")}</div>`
-    + `<table class="exam-table"><thead><tr><th>题号</th><th>我的答案</th><th>参考答案</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table>`
-    + `<div class="exam-report-actions"><button type="button" class="button button-primary" data-submit>再练一次</button></div>`
+    + `<table class="exam-table"><thead><tr><th>Question</th><th>Your answer</th><th>Correct answer</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`
+    + `<div class="exam-report-actions"><button type="button" class="button button-primary" data-submit>Practise again</button></div>`
     + `</section>`;
 }
 
@@ -1237,7 +1237,7 @@ export function mountExamBehavior(root, ctx = {}) {
     const match = transcriptMatches.find((item) => item.questionId === questionId);
     const index = matchedTargets.findIndex((item) => item.questionId === questionId);
     if (!match || index < 0) {
-      showAnswerNote(`${target.number != null ? `第 ${target.number} 题` : "这道题"}的答案句未能在原文中匹配，请对照录音内容手动查找。`);
+      showAnswerNote(`${target.number != null ? `The answer sentence for question ${target.number}` : "This question's answer sentence"} could not be matched in the transcript; check the recording manually.`);
       return;
     }
     if (match.kinds.includes("original")) setTranscriptLanguage("original", true);
@@ -1284,7 +1284,7 @@ export function mountExamBehavior(root, ctx = {}) {
     if (!transcriptAnalysisContent) return;
     const explanations = Array.isArray(data?.explanations) ? data.explanations : [];
     transcriptAnalysisContent.innerHTML = explanations.length
-      ? explanations.map((item) => `<article class="exam-transcript-explanation"><h4>Question ${text(item.displayNumber ?? "")}${item.answer ? ` · Answer: ${text(item.answer)}` : ""}</h4>${item.prompt ? `<p class="exam-transcript-question">${text(item.prompt)}</p>` : ""}${item.evidence ? `<p><strong>Evidence</strong><br>${text(item.evidence).replace(/\n/g, "<br>")}</p><button type="button" class="exam-answer-locate" data-locate-answer="${text(item.questionId)}">在原文中定位</button>` : ""}${item.explanation ? `<p><strong>Explanation</strong><br>${text(item.explanation).replace(/\n/g, "<br>")}</p>` : ""}</article>`).join("")
+      ? explanations.map((item) => `<article class="exam-transcript-explanation"><h4>Question ${text(item.displayNumber ?? "")}${item.answer ? ` · Answer: ${text(item.answer)}` : ""}</h4>${item.prompt ? `<p class="exam-transcript-question">${text(item.prompt)}</p>` : ""}${item.evidence ? `<p><strong>Evidence</strong><br>${text(item.evidence).replace(/\n/g, "<br>")}</p><button type="button" class="exam-answer-locate" data-locate-answer="${text(item.questionId)}">Locate in text</button>` : ""}${item.explanation ? `<p><strong>Explanation</strong><br>${text(item.explanation).replace(/\n/g, "<br>")}</p>` : ""}</article>`).join("")
       : `<p class="exam-transcript-status">No explanations are available for this activity yet.</p>`;
     analysisLoaded = true;
   };
@@ -2044,7 +2044,7 @@ export function mountExamBehavior(root, ctx = {}) {
     });
     if (volume instanceof HTMLInputElement) add(volume, "input", () => { audio.volume = Number(volume.value); });
     if (typeof onAudioInterrupted === "function") {
-      add(audio, "error", () => onAudioInterrupted("音频播放中断（error）"));
+      add(audio, "error", () => onAudioInterrupted("Audio playback interrupted (error)"));
     }
     syncIcon();
   }

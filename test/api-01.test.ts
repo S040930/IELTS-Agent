@@ -33,7 +33,7 @@ function reply(messages: AiMessage[]): string {
   const input = JSON.parse(messages[1]!.content) as PlanningInput;
   const sections = input.requiredBaselineSections.length ? input.requiredBaselineSections : [...new Set(input.units.map((unit) => unit.pluginId))];
   return JSON.stringify({ tasks: sections.map((section) => ({
-    unitId: input.units.find((unit) => unit.pluginId === section)!.id, reason: "建立基线并观察独立表现。",
+    unitId: input.units.find((unit) => unit.pluginId === section)!.id, reason: "建立基线并观察独立表现。", reasonEn: "Build a baseline and observe independent performance.",
   })) });
 }
 async function fixture(run: (app: App, store: LearningStore, ai: AiClient) => Promise<void>) {

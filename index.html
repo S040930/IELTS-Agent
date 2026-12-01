@@ -18,6 +18,19 @@
     <meta name="theme-color" content="#eaeef6" />
     <meta name="description" content="听力与阅读机考练习、实时 AI 口语和学习复盘。" />
     <title>不学雅思 · 英语学习工作室</title>
+    <!-- 防闪烁：与 src/i18n 的默认值和文案保持同步，首屏前先应用已保存的界面语言 -->
+    <script>
+      (function () {
+        var locale;
+        try { locale = localStorage.getItem("ielts-locale"); } catch (error) { locale = null; }
+        if (locale === "en") {
+          document.documentElement.lang = "en";
+          document.title = "English Studio · IELTS learning workspace";
+          var meta = document.querySelector('meta[name="description"]');
+          if (meta) meta.setAttribute("content", "Computer-based IELTS listening and reading practice, live AI speaking, and learning reviews.");
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

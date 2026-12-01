@@ -1,5 +1,8 @@
 import "./speaking.css";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { t, useI18n } from "../i18n/index.js";
+import { partTitle, topicLabel } from "../i18n/labels.js";
+import type { MessageKey } from "../i18n/types.js";
 import { api } from "../services/api.js";
 import { SpeakingCall, type CallPhase } from "../services/speaking-call.js";
 import { parts } from "../services/speaking-topics.js";
@@ -8,17 +11,21 @@ import { SpeakingDemo } from "./SpeakingDemo.js";
 import { SpeakingReview, Transcript, dateLabel } from "./SpeakingReview.js";
 import { Icon } from "./Icon.js";
 
-const message = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试。";
-const phaseLabel: Record<CallPhase, string> = {
-  connecting: "正在连接", preparing: "准备陈述", speaking: "通话中", reviewing: "正在生成复盘",
+const message = (error: unknown) => error instanceof Error ? error.message : t("speaking.error.generic");
+const phaseKeys: Record<CallPhase, MessageKey> = {
+  connecting: "speaking.phase.connecting",
+  preparing: "speaking.phase.preparing",
+  speaking: "speaking.phase.speaking",
+  reviewing: "speaking.phase.reviewing",
 };
 export function SpeakingPage() {
+  useI18n();
   const [demo, setDemo] = useState(false);
   const [part, setPart] = useState<SpeakingPart>(1);
   const [topicIndex, setTopicIndex] = useState(0);
   const topic = parts[part].topics[topicIndex];
   const [sessions, setSessions] = useState<SpeakingSummary[]>([]);
-  const [configuration, setConfiguration] = useState<string | null>("正在检查口语服务…");
+  const [configuration, setConfiguration] = useState<string | null | undefined>(undefined);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [record, setRecord] = useState<SpeakingRecord>();
   const [saving, setSaving] = useState(false);
@@ -84,11 +91,12 @@ export function SpeakingPage() {
   }
 
   function start() {
-    if (call.current || configuration) return;
+    if (call.current || configuration !== null) return;
     const id = crypto.randomUUID();
     selection.current++;
     setError(""); setLines([]); setStatus(""); setMuted(false); setNeedsPlay(false);
     setRecord(undefined); setPhase("connecting");
+    const topicTitle = t(topic.titleKey);
     const session = new SpeakingCall(part, topic, {
       phase: setPhase, status: setStatus, lines: setLines,
       audio(stream) {
@@ -101,7 +109,7 @@ export function SpeakingPage() {
           if (audio.current) { audio.current.pause(); audio.current.srcObject = null; }
         }
         if (!transcript.length && !feedback) return;
-        const result: SpeakingRecord = { id, part, topic: topic.title, endedAt: new Date().toISOString(), lines: transcript, feedback };
+        const result: SpeakingRecord = { id, part, topic: topicTitle, endedAt: new Date().toISOString(), lines: transcript, feedback };
         if (mounted.current) setRecord(result);
         void save(result);
       },
@@ -120,50 +128,52 @@ export function SpeakingPage() {
 
   const question = [...lines].reverse().find(line => line.role === "examiner")?.text || topic.prompt;
   const timed = phase === "preparing" || (part === 2 && phase === "speaking");
+  const checking = configuration === undefined;
+  const blocked = configuration !== null;
   if (demo) return <SpeakingDemo part={part} topic={topic} onExit={() => setDemo(false)} />;
   return <section className="page-content speech-page">
-    <header className="page-title-row"><div><p className="page-eyebrow" lang="en" translate="no">Speaking</p><h1>{record ? "口语复盘" : "口语练习"}</h1>
-      <p className="page-subtitle">{record ? "回看这次练习和考官反馈。" : "与 AI 考官用英语对话，练完回看自己的表达。"}</p></div></header>
+    <header className="page-title-row"><div><p className="page-eyebrow" lang="en" translate="no">Speaking</p><h1>{record ? t("speaking.reviewTitle") : t("speaking.title")}</h1>
+      <p className="page-subtitle">{record ? t("speaking.reviewSubtitle") : t("speaking.subtitle")}</p></div></header>
     <audio ref={audio} autoPlay />
     {error && <p className="speech-notice" role="alert">{error}</p>}
     {record ? <>
       <SpeakingReview record={record} />
       <div className="speech-actions">
-        {unsaved && <button className="button button-primary" onClick={() => void save(record)}>重试保存</button>}
-        <button className="button button-outline" disabled={saving || unsaved} onClick={() => { setRecord(undefined); setError(""); }}>返回口语练习</button>
-        {saving && <span role="status">正在保存…</span>}
+        {unsaved && <button className="button button-primary" onClick={() => void save(record)}>{t("speaking.retrySave")}</button>}
+        <button className="button button-outline" disabled={saving || unsaved} onClick={() => { setRecord(undefined); setError(""); }}>{t("speaking.back")}</button>
+        {saving && <span role="status">{t("speaking.saving")}</span>}
       </div>
     </> : <>
-      {!phase && <div className="speech-segments" style={{ "--seg-index": part - 1 } as CSSProperties} aria-label="口语考试分段">{([1, 2, 3] as const).map(value =>
-        <button key={value} aria-pressed={part === value} onClick={() => { setPart(value); setTopicIndex(0); }}>Part {value}<span>{parts[value].title}</span></button>)}</div>}
+      {!phase && <div className="speech-segments" style={{ "--seg-index": part - 1 } as CSSProperties} aria-label={t("speaking.segmentsAria")}>{([1, 2, 3] as const).map(value =>
+        <button key={value} aria-pressed={part === value} onClick={() => { setPart(value); setTopicIndex(0); }}>Part {value}<span>{partTitle(value)}</span></button>)}</div>}
       <article className="speech-panel speech-studio">
-        <div className="speech-heading"><div><p className="speech-meta">Part {part} · {parts[part].title}</p><h2>{topic.title}</h2></div>
-          {timed && <span className="speech-clock">{phase === "preparing" ? "准备" : "陈述"} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>}</div>
+        <div className="speech-heading"><div><p className="speech-meta">Part {part} · {partTitle(part)}</p><h2>{t(topic.titleKey)}</h2></div>
+          {timed && <span className="speech-clock">{phase === "preparing" ? t("speaking.preparing") : t("speaking.speaking")} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>}</div>
         <p className="speech-question" lang="en">{!phase || part === 2 ? topic.prompt : question}</p>
         {topic.cues && <ul lang="en" className="speech-cues">{topic.cues.map(cue => <li key={cue}>{cue}</li>)}</ul>}
         {!phase ? <>
-          <label className="speech-topic">练习话题<select value={topicIndex} onChange={event => setTopicIndex(Number(event.target.value))}>
-            {parts[part].topics.map((entry, index) => <option key={entry.title} value={index}>{entry.title}</option>)}</select></label>
-          <p className="speech-meta">{part === 2 && "准备 1 分钟，陈述最多 2 分钟。"}开始后将使用麦克风与百炼通话。文字复盘保存在你的账号下。</p>
-          <div className="speech-actions"><button className={"button " + (configuration ? "button-outline" : "button-primary")} disabled={!!configuration} onClick={start}><Icon name="mic" size={18} />开始练习</button>
-          <button className={"button " + (configuration ? "button-primary" : "button-outline")} onClick={() => { selection.current++; setError(""); setDemo(true); }}><Icon name="play" size={16} />播放口语演示</button>
-          {configuration && <span className="speech-config" role="status">{configuration} <button className="speech-link" onClick={() => setLoadAttempt(n => n + 1)}>重新检查</button></span>}</div>
+          <label className="speech-topic">{t("speaking.topic")}<select value={topicIndex} onChange={event => setTopicIndex(Number(event.target.value))}>
+            {parts[part].topics.map((entry, index) => <option key={entry.titleKey} value={index}>{t(entry.titleKey)}</option>)}</select></label>
+          <p className="speech-meta">{part === 2 && t("speaking.part2Note")}{t("speaking.setupNote")}</p>
+          <div className="speech-actions"><button className={"button " + (blocked ? "button-outline" : "button-primary")} disabled={blocked} onClick={start}><Icon name="mic" size={18} />{t("speaking.start")}</button>
+          <button className={"button " + (blocked ? "button-primary" : "button-outline")} onClick={() => { selection.current++; setError(""); setDemo(true); }}><Icon name="play" size={16} />{t("speaking.playDemo")}</button>
+          {(checking || blocked) && <span className="speech-config" role="status">{checking ? t("speaking.checking") : configuration} <button className="speech-link" onClick={() => setLoadAttempt(n => n + 1)}>{t("speaking.recheck")}</button></span>}</div>
         </> : <>
           <div className="speech-signal" data-active={phase === "speaking" || phase === "preparing" ? "true" : undefined}><div className="speech-wave" aria-hidden="true">
             {[0.28, 0.5, 0.78, 0.96, 1, 0.92, 0.72, 0.46, 0.25].map((n, index) => <i key={index} style={{ transform: "scaleY(" + (0.14 + level * n) + ")" }} />)}</div>
-            <span role="status">{phase === "speaking" ? (muted ? "麦克风已静音" : status || phaseLabel[phase]) : phaseLabel[phase]}</span></div>
+            <span role="status">{phase === "speaking" ? (muted ? t("speaking.muted") : status || t(phaseKeys[phase])) : t(phaseKeys[phase])}</span></div>
           <div className="speech-actions">
-            {phase === "preparing" && <button className="button button-primary" onClick={() => void call.current?.beginSpeaking()}>提前开始陈述</button>}
-            {phase === "speaking" && <button className="button button-outline" aria-pressed={muted} onClick={() => { call.current?.mute(!muted); setMuted(!muted); }}>{muted ? "取消静音" : "静音"}</button>}
-            {needsPlay && <button className="button button-outline" onClick={() => void playAudio()}>播放考官声音</button>}
-            <button className="button button-outline" disabled={phase === "reviewing"} onClick={() => call.current?.finish()}>{phase === "connecting" || phase === "preparing" ? "取消练习" : "结束并复盘"}</button>
+            {phase === "preparing" && <button className="button button-primary" onClick={() => void call.current?.beginSpeaking()}>{t("speaking.beginEarly")}</button>}
+            {phase === "speaking" && <button className="button button-outline" aria-pressed={muted} onClick={() => { call.current?.mute(!muted); setMuted(!muted); }}>{muted ? t("speaking.unmute") : t("speaking.mute")}</button>}
+            {needsPlay && <button className="button button-outline" onClick={() => void playAudio()}>{t("speaking.playExaminer")}</button>}
+            <button className="button button-outline" disabled={phase === "reviewing"} onClick={() => call.current?.finish()}>{phase === "connecting" || phase === "preparing" ? t("speaking.cancel") : t("speaking.finish")}</button>
           </div>
           <Transcript lines={lines} />
         </>}
       </article>
-      {!phase && <section className="speech-history"><h2>最近练习</h2>{sessions.length ? <ul>{sessions.map(item =>
-        <li key={item.id}><button onClick={() => void openRecord(item.id)}><span>Part {item.part} · {item.topic}</span><small>{dateLabel(item.endedAt)}</small><Icon name="arrow" size={16} /></button></li>
-      )}</ul> : <p className="speech-meta">完成一次口语练习后，可以在这里回看。</p>}</section>}
+      {!phase && <section className="speech-history"><h2>{t("speaking.history")}</h2>{sessions.length ? <ul>{sessions.map(item =>
+        <li key={item.id}><button onClick={() => void openRecord(item.id)}><span>Part {item.part} · {topicLabel(item.topic)}</span><small>{dateLabel(item.endedAt)}</small><Icon name="arrow" size={16} /></button></li>
+      )}</ul> : <p className="speech-meta">{t("speaking.historyEmpty")}</p>}</section>}
     </>}
   </section>;
 }

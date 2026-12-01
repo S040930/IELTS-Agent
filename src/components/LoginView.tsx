@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { t, useI18n } from "../i18n/index.js";
 import { Icon } from "./Icon.js";
 
 type Mode = "login" | "register";
@@ -10,6 +11,7 @@ export function LoginView({ initialError, onSubmit }: {
   initialError: string;
   onSubmit: (credentials: Credentials) => Promise<void>;
 }) {
+  useI18n();
   const [mode, setMode] = useState<Mode>("login");
   const [identifier, setIdentifier] = useState("");
   const [username, setUsername] = useState("");
@@ -27,7 +29,7 @@ export function LoginView({ initialError, onSubmit }: {
     try {
       await onSubmit(registering ? { mode, username, email, password } : { mode, identifier, password });
     }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "暂时无法登录，请重试。"); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : t("login.errorFallback")); }
     finally { setBusy(false); }
   }
 
@@ -41,48 +43,48 @@ export function LoginView({ initialError, onSubmit }: {
           </svg>
         </span>
         <div className="login-brand-copy">
-          <strong>不学雅思</strong>
-          <span>English Studio</span>
+          <strong>{t("brand.name")}</strong>
+          <span>{t("login.brandSubtitle")}</span>
         </div>
       </div>
-      <h1>{registering ? "创建个人学习账号" : "欢迎回到学习空间"}</h1>
-      <p className="login-copy">{registering ? "注册后可用用户名或邮箱登录。" : "登录后继续你的听力、阅读机考训练与 AI 口语对话。"}</p>
+      <h1>{t(registering ? "login.registerTitle" : "login.loginTitle")}</h1>
+      <p className="login-copy">{t(registering ? "login.registerCopy" : "login.loginCopy")}</p>
       <form onSubmit={(event) => void submit(event)}>
         {registering ? <>
-          <label className="field"><span>用户名</span>
+          <label className="field"><span>{t("login.username")}</span>
             <input autoComplete="username" autoCapitalize="none" spellCheck={false} className="input"
               value={username} onChange={(event) => setUsername(event.target.value)}
               required minLength={3} maxLength={32} autoFocus aria-describedby="username-requirements" />
           </label>
-          <p className="login-hint" id="username-requirements">3–32 位英文字母、数字、点、下划线或连字符，以字母或数字开头。</p>
-          <label className="field"><span>邮箱</span>
+          <p className="login-hint" id="username-requirements">{t("login.usernameHint")}</p>
+          <label className="field"><span>{t("login.email")}</span>
             <input type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} className="input"
               value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} />
           </label>
-        </> : <label className="field"><span>用户名或邮箱</span>
+        </> : <label className="field"><span>{t("login.identifier")}</span>
           <input autoComplete="username" autoCapitalize="none" spellCheck={false} className="input"
             value={identifier} onChange={(event) => setIdentifier(event.target.value)} required maxLength={254} autoFocus />
         </label>}
-        <label className="field"><span>密码</span>
+        <label className="field"><span>{t("login.password")}</span>
           <input autoComplete={registering ? "new-password" : "current-password"} className="input" type="password"
             value={password} onChange={(event) => setPassword(event.target.value)}
             minLength={registering ? 12 : undefined} maxLength={256} required
             aria-describedby={registering ? "password-requirements" : undefined} />
         </label>
-        {registering && <p className="login-hint" id="password-requirements">至少 12 个字符。</p>}
+        {registering && <p className="login-hint" id="password-requirements">{t("login.passwordHint")}</p>}
         {error && <p className="login-error" role="alert">{error}</p>}
         <button className="button button-primary login-submit" disabled={busy}>
-          {busy ? "正在处理…" : registering ? "注册并登录" : "登录"}
+          {busy ? t("login.busy") : t(registering ? "login.submitRegister" : "login.submitLogin")}
           {!busy && <Icon name="arrow" size={15} />}
         </button>
       </form>
       <div className="login-footnote">
-        <span>{registering ? "已有账号？" : "第一次使用？"}</span>
+        <span>{t(registering ? "login.haveAccount" : "login.firstTime")}</span>
         <button className="button button-soft button-small" type="button" disabled={busy} onClick={() => {
           setMode(registering ? "login" : "register");
           setError("");
           setPassword("");
-        }}>{registering ? "返回登录" : "注册账号"}</button>
+        }}>{t(registering ? "login.back" : "login.register")}</button>
       </div>
     </section>
   </main>;

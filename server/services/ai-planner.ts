@@ -27,7 +27,7 @@ export function diffPlan(current: PlanTask[], proposed: PlanTask[]): PlanProposa
   for (const [key, before] of oldByKey) {
     const after = newByKey.get(key);
     if (!after) changes.push({ kind: "removed", before });
-    else if (before.reason !== after.reason) changes.push({ kind: "updated", before, after });
+    else if (before.reason !== after.reason || before.reasonEn !== after.reasonEn) changes.push({ kind: "updated", before, after });
   }
   for (const [key, after] of newByKey) if (!oldByKey.has(key)) changes.push({ kind: "added", after });
   return changes.sort((a, b) => (a.after?.date ?? a.before?.date ?? "").localeCompare(b.after?.date ?? b.before?.date ?? ""));
@@ -50,19 +50,19 @@ export class AiPlanner {
         "overdueTasks 是昨天或更早未完成的旧任务。逐项重新评估：只有仍能在今天的题库候选中找到合适目标、且符合今天时间预算时才重排；不要原样全部顺延。",
         "固定任务 fixedTasks 必须保留且不能重复输出；当前未锁定任务 currentTasks 供比较，可以保留也可根据新日程重新选择。",
         "按考试日期、目标分数、证据数量和每日分钟安排少量明确任务。所有任务分钟之和加固定任务分钟不得超过 dailyMinutes。优先短而聚焦的小题组。",
-        "reason 用简体中文，说明训练重点及安排依据；证据不足时明确说这是建立基线或待验证，不得臆测薄弱点。",
-        "只输出严格 JSON：{\"tasks\":[{\"unitId\":\"候选 ID\",\"reason\":\"具体中文安排理由\"}]}。不得输出日期、题目列表、任务类型或分钟数；这些由服务端从候选恢复。",
+        "每项任务同时给出 reason（简体中文，说明训练重点及安排依据）和 reasonEn（自然英文，意思完全相同）；证据不足时明确说这是建立基线或待验证，不得臆测薄弱点。",
+        "只输出严格 JSON：{\"tasks\":[{\"unitId\":\"候选 ID\",\"reason\":\"具体中文安排理由\",\"reasonEn\":\"same reason in natural English\"}]}。不得输出日期、题目列表、任务类型或分钟数；这些由服务端从候选恢复。",
       ].join("\n") },
       { role: "user" as const, content: JSON.stringify(planningPayload(input)) },
     ];
     const text = await this.ai.complete(messages, { temperature: 0.2, maxTokens: 6000, timeoutMs: 45_000, reasoningEffort: "low" });
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { throw new Error("AI 返回的计划格式无法识别。"); }
-    return validatePlan(parsed, input);
+    return validatePlan(parsed, input, { requireEnglish: true });
   }
 }
 
-export function validatePlan(value: unknown, input: PlanningInput): PlanTask[] {
+export function validatePlan(value: unknown, input: PlanningInput, options: { requireEnglish?: boolean } = {}): PlanTask[] {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AI 返回的计划格式无法识别。");
   const rawTasks = (value as { tasks?: unknown }).tasks;
   if (!Array.isArray(rawTasks) || rawTasks.length === 0) throw new Error("AI 没有安排可执行的学习任务。");
@@ -76,6 +76,9 @@ export function validatePlan(value: unknown, input: PlanningInput): PlanTask[] {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw new Error("AI 返回的计划包含无效任务。");
     const raw = candidate as Record<string, unknown>;
     if (typeof raw.unitId !== "string" || typeof raw.reason !== "string" || !raw.reason.trim() || raw.reason.length > 240) throw new Error("AI 返回的任务缺少有效候选 ID 或安排理由。");
+    if (raw.reasonEn !== undefined && (typeof raw.reasonEn !== "string" || !raw.reasonEn.trim() || raw.reasonEn.length > 400)) throw new Error("AI 返回的任务缺少有效的英文安排理由。");
+    if (options.requireEnglish && !(typeof raw.reasonEn === "string" && raw.reasonEn.trim())) throw new Error("AI 返回的任务缺少英文安排理由。");
+    const reasonEn = typeof raw.reasonEn === "string" ? raw.reasonEn.trim() : undefined;
     if (usedIds.has(raw.unitId)) throw new Error("AI 返回的计划重复安排了同一小题组。");
     const unit = units.get(raw.unitId);
     if (!unit) throw new Error("AI 返回的计划引用了无效或未加载的小题组。");
@@ -98,7 +101,7 @@ export function validatePlan(value: unknown, input: PlanningInput): PlanTask[] {
       id: crypto.randomUUID(), date: input.today, activityId: unit.activityId, pluginId: unit.pluginId as Section,
       kind: unit.taskKind, title: unit.title,
       description: `${unit.questionCount} 道${questionKindText(unit.questionKind)}题 · ${unit.novelty === "review" ? "到期错题" : unit.novelty === "fresh" ? "新题" : "巩固练习"} · 约 ${unit.minutes} 分钟`,
-      minutes: unit.minutes, reason: raw.reason.trim(), questionIds: [...unit.questionIds], focusSkillTag: unit.focusSkillTag,
+      minutes: unit.minutes, reason: raw.reason.trim(), ...(reasonEn ? { reasonEn } : {}), questionIds: [...unit.questionIds], focusSkillTag: unit.focusSkillTag,
       questionKind: unit.questionKind, ...(unit.dueReviewQuestionIds?.length ? { reviewQuestionIds: [...unit.dueReviewQuestionIds] } : {}),
       locked: false, status: "pending",
     });

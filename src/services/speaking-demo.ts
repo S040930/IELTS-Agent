@@ -1,8 +1,9 @@
+import type { MessageKey } from "../i18n/types.js";
 import type { SpeakingLine } from "../shared/speaking.js";
 
 interface DemoScript {
   turns: Array<Pick<SpeakingLine, "role" | "text"> & { start: number; end: number }>;
-  advice: string;
+  adviceKey: MessageKey;
   revision: string;
 }
 
@@ -15,7 +16,7 @@ export const demos = {
       { role: "examiner", start: 8.97, end: 11.245, text: "What do you usually do by the river?" },
       { role: "learner", start: 11.845, end: 14.9, text: "I walk home along the water with my sister." },
     ],
-    advice: "用一个细节解释你为什么喜欢河边。",
+    adviceKey: "demo.advice.hometown",
     revision: "After class, I often head down to the river near my flat.",
   },
   "studies": {
@@ -25,7 +26,7 @@ export const demos = {
       { role: "examiner", start: 9.33, end: 11.365, text: "What have you designed in that class?" },
       { role: "learner", start: 11.965, end: 16.355, text: "Last week I made a map to help new students find the library." },
     ],
-    advice: "用具体作品展开回答，并说明它解决了什么问题。",
+    adviceKey: "demo.advice.studies",
     revision: "I study design, and I especially enjoy learning how people read maps.",
   },
   "afternoons": {
@@ -35,7 +36,7 @@ export const demos = {
       { role: "examiner", start: 8.66, end: 10.91, text: "What do you enjoy cooking together?" },
       { role: "learner", start: 11.51, end: 15.575, text: "We make noodles. He rolls out the dough while I cut the vegetables." },
     ],
-    advice: "用分工的细节来展开一个日常活动。",
+    adviceKey: "demo.advice.afternoons",
     revision: "When I have an afternoon off, I enjoy cooking with my dad.",
   },
   "quiet-place": {
@@ -43,7 +44,7 @@ export const demos = {
       { role: "examiner", start: 1.25, end: 4.025, text: "Describe a quiet place you like to visit." },
       { role: "learner", start: 8.025, end: 18.19, text: "There is a small garden behind the library. I go there after class with a book. The trees keep it cool, and I can finish a chapter without checking my phone." },
     ],
-    advice: "按地点、活动、感受组织陈述，再把地点与习惯连起来。",
+    adviceKey: "demo.advice.quietPlace",
     revision: "Behind the library there is a little garden where I read after class.",
   },
   "first-try": {
@@ -51,7 +52,7 @@ export const demos = {
       { role: "examiner", start: 1.25, end: 4.125, text: "Describe a time you tried something new." },
       { role: "learner", start: 8.125, end: 17.355, text: "Last spring I went skating with my cousin for the first time. At first I held on to the wall. By the end, I could cross the rink on my own." },
     ],
-    advice: "用开始和结束时的变化表现这次尝试的意义。",
+    adviceKey: "demo.advice.firstTry",
     revision: "My cousin took me skating for the first time last spring.",
   },
   "gift": {
@@ -59,7 +60,7 @@ export const demos = {
       { role: "examiner", start: 1.25, end: 3.865, text: "Describe a gift that meant a lot to you." },
       { role: "learner", start: 7.865, end: 18.445, text: "My grandmother gave me a wooden box on my birthday. She made it herself. I keep old train tickets in it because each one reminds me of a trip we took together." },
     ],
-    advice: "说完礼物的样子后，用一个具体用途解释它为什么特别。",
+    adviceKey: "demo.advice.gift",
     revision: "For my birthday, my grandmother gave me a wooden box she had made.",
   },
   "public-space": {
@@ -69,7 +70,7 @@ export const demos = {
       { role: "examiner", start: 12.825, end: 15.185, text: "Who might find that change difficult?" },
       { role: "learner", start: 15.785, end: 21.815, text: "Shopkeepers might worry about deliveries, so the city could reserve a loading area nearby." },
     ],
-    advice: "提出好处后，考虑另一群人的需求，让观点更完整。",
+    adviceKey: "demo.advice.publicSpace",
     revision: "A public square gives neighbours a place to meet, which is especially valuable for people living alone.",
   },
   "digital-books": {
@@ -79,7 +80,7 @@ export const demos = {
       { role: "examiner", start: 14.325, end: 16.695, text: "Would every student benefit equally?" },
       { role: "learner", start: 17.295, end: 22.42, text: "Probably not. Families who share one device may still prefer printed books." },
     ],
-    advice: "说明技术优势后，用一个反例界定它适用的条件。",
+    adviceKey: "demo.advice.digitalBooks",
     revision: "With digital textbooks, students can zoom in and explore diagrams in more detail.",
   },
   "festivals": {
@@ -89,7 +90,7 @@ export const demos = {
       { role: "examiner", start: 15.69, end: 18.92, text: "How could local people keep a say in the programme?" },
       { role: "learner", start: 19.52, end: 24.915, text: "They could choose the main events themselves and invite visitors to join afterwards." },
     ],
-    advice: "把旅游收入和居民选择权放在同一个具体例子里讨论。",
+    adviceKey: "demo.advice.festivals",
     revision: "Tourism can fund a festival, although organisers may adapt the programme to appeal to visitors.",
   },
 } satisfies Record<string, DemoScript>;

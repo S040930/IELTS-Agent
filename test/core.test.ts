@@ -428,8 +428,8 @@ describe("learning records and plugin host", () => {
       planningReasoningEffort = options?.reasoningEffort ?? "";
       planningMaxTokens = options?.maxTokens ?? 0;
       return JSON.stringify({ tasks: [
-        { unitId: "unit-reading", reason: "建立阅读基线，观察定位信息能力。" },
-        { unitId: "unit-listening", reason: "建立听力基线，观察细节捕捉能力。" },
+        { unitId: "unit-reading", reason: "建立阅读基线，观察定位信息能力。", reasonEn: "Build a reading baseline and observe locating information." },
+        { unitId: "unit-listening", reason: "建立听力基线，观察细节捕捉能力。", reasonEn: "Build a listening baseline and observe catching details." },
       ] });
     };
     const tasks = await new AiPlanner(client).generate(input);

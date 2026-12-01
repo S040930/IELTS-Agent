@@ -72,3 +72,7 @@ node --import tsx --test test/memory-postgres.test.ts
 ```
 
 已在本机 PostgreSQL 17 验证上述链路；Neon 环境仍需使用临时分支的连接串运行此测试，并验证部署使用的 Neon 驱动连接。不要对生产库运行测试。
+
+## 界面语言
+
+「设置 → 界面 → 语言」可在中文和 English 之间切换，默认为中文；选择保存在当前浏览器，刷新后保持。切换会同步页面语言标记并重新加载服务端生成的文案。题库正文、听力音频与机考作答面（`exam-mode`、`plugins/shared/exam-ui.mjs`）始终保持英文，不参与切换。

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { t, useI18n } from "../i18n/index.js";
 import { motionDuration } from "../services/motion.js";
 import { useReducedMotion } from "./use-reduced-motion.js";
 
@@ -68,6 +69,7 @@ export function useCompletionFeedback(
 export function HomeProgress({ complete, total, target, pending, animation }: {
   complete: number; total: number; target: number; pending?: number; animation?: Feedback["progress"];
 }) {
+  useI18n();
   const [frame, setFrame] = useState<{ startedAt: number; value: number }>();
   useLayoutEffect(() => {
     if (!animation || target <= animation.from) return;
@@ -96,6 +98,6 @@ export function HomeProgress({ complete, total, target, pending, animation }: {
       </svg>
       <strong aria-hidden="true">{Math.round(shown)}%</strong>
     </div>
-    <small>{complete} / {total} 已完成</small>
+    <small>{t("common.doneOf", { done: complete, total })}</small>
   </div>;
 }

@@ -7,6 +7,7 @@ import { AccountsStore } from "../server/accounts-store.js";
 import { authenticate } from "../server/auth.js";
 import { createApp } from "../server/index.js";
 import { HttpError, errorResponse } from "../server/http-error.js";
+import { requestLocale, translateServerMessage } from "../server/i18n.js";
 import { sendJson } from "../server/http-json.js";
 import { PostgresLearningStore } from "../server/postgres-store.js";
 import { PluginRegistry } from "../server/plugins/registry.js";
@@ -22,7 +23,7 @@ export default async function handler(request: IncomingMessage, response: Server
     return;
   }
   if (!process.env.DATABASE_URL) {
-    sendJson(response, 503, { error: "学习服务尚未完成配置。" });
+    sendJson(response, 503, { error: translateServerMessage("学习服务尚未完成配置。", requestLocale(request)) ?? "The learning service is not configured yet." });
     return;
   }
 
@@ -67,7 +68,7 @@ export default async function handler(request: IncomingMessage, response: Server
     waitUntil(app.close().finally(() => client.end()).catch(() => console.error("[vercel-handler] request cleanup failed")));
     backgroundCleanup = true;
   } catch (error) {
-    const failure = errorResponse(error);
+    const failure = errorResponse(error, requestLocale(request));
     if (!(error instanceof HttpError)) console.error("[vercel-handler] request failed");
     if (response.headersSent) response.destroy(error instanceof Error ? error : undefined);
     else sendJson(response, failure.status, failure.body);

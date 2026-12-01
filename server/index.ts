@@ -10,6 +10,7 @@ import { exchangeSpeakingOffer, speakingConfigurationError, speakingModel } from
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { HttpError, errorResponse } from "./http-error.js";
+import { requestLocale, translateServerMessage, type ServerLocale } from "./i18n.js";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { realpath } from "node:fs/promises";
@@ -240,11 +241,14 @@ export async function createApp(options: ServerOptions = {}): Promise<{
     void generation.then(() => backgroundJobs.delete(generation), () => backgroundJobs.delete(generation));
   }
 
-  async function publicProposal(): Promise<PlanProposal> {
+  async function publicProposal(locale: ServerLocale = "zh"): Promise<PlanProposal> {
     const { id, planDate, status, tasks, changes, error, updatedAt } = await store.planProposal();
     const safeError = error?.includes("模型配置") ? "AI 暂时没有给出计划建议，请稍后重试。" : error;
+    const localizedError = safeError
+      ? translateServerMessage(safeError, locale) ?? (locale === "zh" ? safeError : "AI planning is unavailable right now. Please try again later.")
+      : undefined;
     const recoverable = status === "generating" && Boolean(updatedAt && Date.parse(updatedAt) < Date.now() - 120_000);
-    return { ...(id ? { id } : {}), ...(planDate ? { planDate } : {}), status, ...(tasks ? { tasks } : {}), changes, ...(safeError ? { error: safeError } : {}), ...(updatedAt ? { updatedAt } : {}), ...(recoverable ? { recoverable: true } : {}) };
+    return { ...(id ? { id } : {}), ...(planDate ? { planDate } : {}), status, ...(tasks ? { tasks } : {}), changes, ...(localizedError ? { error: localizedError } : {}), ...(updatedAt ? { updatedAt } : {}), ...(recoverable ? { recoverable: true } : {}) };
   }
 
   async function resolveActivity(id: string): Promise<Activity | undefined> {
@@ -252,7 +256,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
     return activities().find((item) => item.id === id);
   }
 
-  async function makeBootstrap(retryFailed = false, recoverStale = false): Promise<BootstrapData> {
+  async function makeBootstrap(retryFailed = false, recoverStale = false, locale: ServerLocale = "zh"): Promise<BootstrapData> {
     await requestAiPlan(retryFailed, recoverStale);
     const all = activities();
     const missing = coach.missingSettings();
@@ -262,7 +266,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         for (const tag of question.skillTags) skillLabels[tag] = registry.skillLabel(tag);
       }
     }
-    const [reviews, profile, plan, evidence, attempts, dueReviews, planProposal] = await Promise.all([store.reviews(), store.profile(), store.plan(), store.evidence(), store.attempts(40), store.dueReviewCount(), publicProposal()]);
+    const [reviews, profile, plan, evidence, attempts, dueReviews, planProposal] = await Promise.all([store.reviews(), store.profile(), store.plan(), store.evidence(), store.attempts(40), store.dueReviewCount(), publicProposal(locale)]);
     const reviewQueue = reviews.flatMap((review) => {
       const activity = all.find((item) => item.id === review.activityId);
       const question = activity?.questions.find((item) => item.id === review.questionId);
@@ -277,18 +281,20 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       evidence,
       attempts,
       dueReviews,
-      mockAvailability: listCompleteMocks(all),
+      mockAvailability: listCompleteMocks(all, locale),
       aiConfigured: missing.length === 0,
       skillLabels,
       reviewQueue,
     });
   }
 
-  async function sendMutationBootstrap(res: ServerResponse, operation: string): Promise<void> {
-    try { sendJson(res, 200, await makeBootstrap()); }
+  async function sendMutationBootstrap(res: ServerResponse, operation: string, locale: ServerLocale = "zh"): Promise<void> {
+    try { sendJson(res, 200, await makeBootstrap(false, false, locale)); }
     catch {
       console.error("[api] mutation committed but bootstrap failed");
-      sendJson(res, 503, { error: operation + "已保存，但学习空间暂时刷新失败。请重新加载核对状态。", applied: true });
+      const message = operation + "已保存，但学习空间暂时刷新失败。请重新加载核对状态。";
+      const english = "Saved, but the learning workspace could not refresh. Reload to check the state.";
+      sendJson(res, 503, { error: translateServerMessage(message, locale) ?? (locale === "zh" ? message : english), applied: true });
     }
   }
 
@@ -296,6 +302,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
     const parsed = new URL(req.url ?? "/", "http://" + (req.headers.host ?? "127.0.0.1"));
     const path = parsed.pathname;
     const method = req.method ?? "GET";
+    const locale = requestLocale(req);
 
     if (path === "/api/health" && method === "GET") {
       sendJson(res, 200, { ok: true, node: process.versions.node, sqlite: true });
@@ -398,7 +405,8 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       return;
     }
     if (path === "/api/speaking/sessions" && method === "GET") {
-      sendJson(res, 200, { sessions: await store.speakingHistory(), configurationError: speakingConfigurationError() });
+      const configurationError = speakingConfigurationError();
+      sendJson(res, 200, { sessions: await store.speakingHistory(), configurationError: configurationError ? translateServerMessage(configurationError, locale) ?? (locale === "zh" ? configurationError : "Live speaking is not configured right now.") : null });
       return;
     }
     if (path === "/api/speaking/sessions" && method === "POST") {
@@ -414,9 +422,9 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       sendJson(res, 200, record);
       return;
     }
-    if (path === "/api/plan-proposals/status" && method === "GET") { sendJson(res, 200, { proposal: await publicProposal() }); return; }
+    if (path === "/api/plan-proposals/status" && method === "GET") { sendJson(res, 200, { proposal: await publicProposal(locale) }); return; }
     if (path === "/api/bootstrap" && method === "GET") {
-      sendJson(res, 200, await makeBootstrap());
+      sendJson(res, 200, await makeBootstrap(false, false, locale));
       return;
     }
 
@@ -481,12 +489,12 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       if (!Number.isInteger(minutes) || minutes < 15 || minutes > 180) throw new HttpError("每日学习时间请设为 15–180 分钟。");
       if (!isSafeDate(examDate)) throw new HttpError("请选择有效的考试日期。");
       await store.saveProfile({ targetListening: listening, targetReading: reading, examDate, dailyMinutes: minutes });
-      await sendMutationBootstrap(res, "目标");
+      await sendMutationBootstrap(res, "目标", locale);
       return;
     }
 
     if (path === "/api/plan-proposals/retry" && method === "POST") {
-      sendJson(res, 200, await makeBootstrap(true, true));
+      sendJson(res, 200, await makeBootstrap(true, true, locale));
       return;
     }
     const proposalAction = path.match(/^\/api\/plan-proposals\/([a-z0-9-]+)\/(confirm|dismiss)$/i);
@@ -506,7 +514,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
           throw new HttpError("这份方案已经处理或已失效。", 409);
         }
       }
-      await sendMutationBootstrap(res, "方案处理结果");
+      await sendMutationBootstrap(res, "方案处理结果", locale);
       return;
     }
     const planMatch = path.match(/^\/api\/plans\/([^/]+)$/);
@@ -518,7 +526,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       if (!Object.keys(update).length) throw new HttpError("请提供要更新的计划状态。");
       const task = await store.setPlanTask(decodeURIComponent(planMatch[1]!), update);
       if (!task) throw new HttpError("计划任务不存在。", 404);
-      await sendMutationBootstrap(res, "任务状态");
+      await sendMutationBootstrap(res, "任务状态", locale);
       return;
     }
 
@@ -696,14 +704,14 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         const response = previous?.responses.find((item) => item.questionId === questionId);
         if (!response || response.correct || !response.skillTags.includes(skillTag)) throw new HttpError("只能确认这次错题关联的能力原因。");
         await store.saveCause(attemptId, questionId, skillTag, cause);
-        sendJson(res, 200, await makeBootstrap());
+        sendJson(res, 200, await makeBootstrap(false, false, locale));
         return;
       }
       throw new HttpError("此练习操作不受支持。", 405);
     }
 
     if (path === "/api/mock/available" && method === "GET") {
-      sendJson(res, 200, { sets: listCompleteMocks(activities()) });
+      sendJson(res, 200, { sets: listCompleteMocks(activities(), locale) });
       return;
     }
     if (path === "/api/mock/prepare" && method === "POST") {
@@ -759,7 +767,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       const history = (await store.coachHistory(conversationId)).filter((item) => item.id !== latest.id).map((item) => ({ role: item.role, content: item.text }));
       let reply: string;
       try {
-        reply = await coach.reply(userText, history, snapshot);
+        reply = await coach.reply(userText, history, snapshot, locale);
       } catch (error) {
         console.error(`[coach] ${error instanceof Error ? error.message : String(error)}`);
         throw new HttpError("学习导师暂时无法回复，请稍后重试。", 503);
@@ -785,7 +793,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
   const server = createServer((req, res) => {
     void handle(req, res).catch((error: unknown) => {
       if (res.headersSent) { res.destroy(error instanceof Error ? error : undefined); return; }
-      const failure = errorResponse(error);
+      const failure = errorResponse(error, requestLocale(req));
       if (!(error instanceof HttpError)) console.error("[api] request failed");
       sendJson(res, failure.status, failure.body);
     });

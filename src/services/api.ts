@@ -1,4 +1,5 @@
 import type { LearningMemory } from "../shared/memory.js";
+import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
 import type { SpeakingRecord, SpeakingSummary } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
@@ -15,7 +16,7 @@ let accountId: string | undefined;
 export function setRequestAccount(id: string): void { accountId = id; }
 
 function accountHeaders(): Record<string, string> {
-  return accountId ? { "x-ielts-account": accountId } : {};
+  return { "x-ielts-locale": getLocale(), ...(accountId ? { "x-ielts-account": accountId } : {}) };
 }
 
 let onUnauthorized: (() => void) | undefined;
@@ -53,23 +54,23 @@ async function request<T>(path: string, init?: RequestInit, validate?: (body: un
       response = await fetch(path, { ...init, headers: { ...(init?.body instanceof FormData ? {} : { "content-type": "application/json" }), ...accountHeaders(), ...init?.headers }, cache: "no-store", signal: deadline.signal });
     } catch (reason) {
       if (init?.signal?.aborted) throw reason;
-      if (deadline.timedOut()) throw new Error("请求超时，操作结果尚未确认，请重新加载核对状态。");
-      throw new Error("学习服务连接失败，请检查网络后重试；提交操作请重新加载核对状态。");
+      if (deadline.timedOut()) throw new Error(t("error.requestTimeout"));
+      throw new Error(t("error.network"));
     }
     const serverTime = Number(response.headers.get("x-server-time"));
     if (serverTime > 0 && Number.isFinite(serverTime)) clockAnchor = { serverTime, monotonicTime: performance.now() };
     const body: unknown = await response.json().catch((reason: unknown) => {
       if (init?.signal?.aborted) throw reason;
-      if (deadline.timedOut()) throw new Error("请求超时，操作结果尚未确认，请重新加载核对状态。");
-      if (response.ok) throw new Error("学习服务返回的数据格式无效，请重新加载。");
+      if (deadline.timedOut()) throw new Error(t("error.requestTimeout"));
+      if (response.ok) throw new Error(t("error.invalidResponse"));
       return {};
     });
     if (!response.ok) {
-      const error = body && typeof body === "object" && "error" in body ? (body as { error: unknown }).error : "请求失败，请重试。";
+      const error = body && typeof body === "object" && "error" in body ? (body as { error: unknown }).error : t("error.requestFailed");
       if (response.status === 401 && !path.startsWith("/api/auth/")) onUnauthorized?.();
-      throw new ApiError(typeof error === "string" ? error : "请求失败，请重试。", response.status, Boolean(body && typeof body === "object" && "applied" in body && body.applied === true));
+      throw new ApiError(typeof error === "string" ? error : t("error.requestFailed"), response.status, Boolean(body && typeof body === "object" && "applied" in body && body.applied === true));
     }
-    if (validate && !validate(body)) throw new Error("学习服务返回的数据格式无效，请重新加载。");
+    if (validate && !validate(body)) throw new Error(t("error.invalidResponse"));
     return body as T;
   } finally {
     deadline.dispose();
@@ -95,7 +96,7 @@ export const api = {
     if (response.ok) return { answer: await response.text(), callId: response.headers.get("x-ielts-call-id") };
     if (response.status === 401) onUnauthorized?.();
     const body = await response.json().catch(() => ({}));
-    throw new ApiError(body.error ?? "实时通话连接失败，请重试。", response.status);
+    throw new ApiError(body.error ?? t("error.speakingConnection"), response.status);
   },
   async reportSpeakingUsage(callId: string, responseId: string, usage: unknown): Promise<void> {
     const path = "/api/speaking/calls/" + encodeURIComponent(callId) + "/usage";

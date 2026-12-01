@@ -138,7 +138,7 @@ export class PostgresLearningStore implements LearningRepository {
       CREATE TABLE IF NOT EXISTS plan_tasks (
         id TEXT PRIMARY KEY, date TEXT NOT NULL, activity_id TEXT NOT NULL, plugin_id TEXT NOT NULL,
         kind TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, minutes INTEGER NOT NULL,
-        reason TEXT NOT NULL, review_question_ids_json TEXT NOT NULL DEFAULT '[]', question_ids_json TEXT NOT NULL DEFAULT '[]',
+        reason TEXT NOT NULL, reason_en TEXT, review_question_ids_json TEXT NOT NULL DEFAULT '[]', question_ids_json TEXT NOT NULL DEFAULT '[]',
         focus_skill_tag TEXT, question_kind TEXT, locked BOOLEAN NOT NULL DEFAULT FALSE,
         status TEXT NOT NULL DEFAULT 'pending', revision TEXT NOT NULL
       );
@@ -167,6 +167,7 @@ export class PostgresLearningStore implements LearningRepository {
       "ALTER TABLE plan_tasks ADD COLUMN IF NOT EXISTS question_ids_json TEXT NOT NULL DEFAULT '[]'",
       "ALTER TABLE plan_tasks ADD COLUMN IF NOT EXISTS focus_skill_tag TEXT",
       "ALTER TABLE plan_tasks ADD COLUMN IF NOT EXISTS question_kind TEXT",
+      "ALTER TABLE plan_tasks ADD COLUMN IF NOT EXISTS reason_en TEXT",
       "ALTER TABLE plan_proposals ADD COLUMN IF NOT EXISTS plan_date TEXT",
     ]) await this.client.query(statement);
     await this.client.query("UPDATE plan_tasks SET status='expired' WHERE status='pending' AND question_ids_json='[]'");
@@ -501,28 +502,28 @@ export class PostgresLearningStore implements LearningRepository {
     try {
       for (const item of tasks) {
         const exists = await this.one("SELECT id FROM plan_tasks WHERE user_id=$2 AND id=$1 AND locked=TRUE", [item.id, this.userId]); if (exists) continue;
-        await this.client.query(`INSERT INTO plan_tasks (user_id, id,date,activity_id,plugin_id,kind,title,description,minutes,reason,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision)
-          VALUES ($15, $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,FALSE,'pending',$14) ON CONFLICT (user_id, id) DO UPDATE SET
+        await this.client.query(`INSERT INTO plan_tasks (user_id, id,date,activity_id,plugin_id,kind,title,description,minutes,reason,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision,reason_en)
+          VALUES ($15, $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,FALSE,'pending',$14,$16) ON CONFLICT (user_id, id) DO UPDATE SET
           date=EXCLUDED.date, activity_id=EXCLUDED.activity_id, plugin_id=EXCLUDED.plugin_id, kind=EXCLUDED.kind, title=EXCLUDED.title,
-          description=EXCLUDED.description, minutes=EXCLUDED.minutes, reason=EXCLUDED.reason, review_question_ids_json=EXCLUDED.review_question_ids_json,
+          description=EXCLUDED.description, minutes=EXCLUDED.minutes, reason=EXCLUDED.reason, reason_en=EXCLUDED.reason_en, review_question_ids_json=EXCLUDED.review_question_ids_json,
           question_ids_json=EXCLUDED.question_ids_json, focus_skill_tag=EXCLUDED.focus_skill_tag, question_kind=EXCLUDED.question_kind, revision=EXCLUDED.revision
-          WHERE plan_tasks.locked=FALSE`, [item.id,item.date,item.activityId,item.pluginId,item.kind,item.title,item.description,item.minutes,item.reason,JSON.stringify(item.reviewQuestionIds ?? []),JSON.stringify(item.questionIds ?? []),item.focusSkillTag ?? null,item.questionKind ?? null,revision, this.userId]);
+          WHERE plan_tasks.locked=FALSE`, [item.id,item.date,item.activityId,item.pluginId,item.kind,item.title,item.description,item.minutes,item.reason,JSON.stringify(item.reviewQuestionIds ?? []),JSON.stringify(item.questionIds ?? []),item.focusSkillTag ?? null,item.questionKind ?? null,revision, this.userId, item.reasonEn ?? null]);
       }
       await this.client.query("COMMIT");
     } catch (error) { await this.client.query("ROLLBACK"); throw error; }
   }
   private async planRows(today: string): Promise<PlanTask[]> {
-    const rows = await this.rows(`SELECT id,date,activity_id AS \"activityId\",plugin_id AS \"pluginId\",kind,title,description,minutes,reason,
+    const rows = await this.rows(`SELECT id,date,activity_id AS \"activityId\",plugin_id AS \"pluginId\",kind,title,description,minutes,reason,reason_en AS \"reasonEn\",
       review_question_ids_json AS \"reviewQuestionIdsJson\",question_ids_json AS \"questionIdsJson\",focus_skill_tag AS \"focusSkillTag\",question_kind AS \"questionKind\",locked,status
       FROM plan_tasks WHERE user_id=$2 AND date = $1 ORDER BY kind DESC,id`, [today, this.userId]);
-    return rows.map((row) => ({ id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] }));
+    return rows.map((row) => ({ id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reasonEn:row.reasonEn ? String(row.reasonEn) : undefined,reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] }));
   }
   async plan(today = this.today()): Promise<PlanTask[]> { return this.planRows(today); }
   async overduePlanTasks(today = this.today()): Promise<PlanTask[]> {
-    const rows = await this.rows(`SELECT id,date,activity_id AS \"activityId\",plugin_id AS \"pluginId\",kind,title,description,minutes,reason,
+    const rows = await this.rows(`SELECT id,date,activity_id AS \"activityId\",plugin_id AS \"pluginId\",kind,title,description,minutes,reason,reason_en AS \"reasonEn\",
       review_question_ids_json AS \"reviewQuestionIdsJson\",question_ids_json AS \"questionIdsJson\",focus_skill_tag AS \"focusSkillTag\",question_kind AS \"questionKind\",locked,status
       FROM plan_tasks WHERE user_id=$2 AND date < $1 AND status='pending' ORDER BY date,id LIMIT 80`, [today, this.userId]);
-    return rows.map((row) => ({ id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] }));
+    return rows.map((row) => ({ id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reasonEn:row.reasonEn ? String(row.reasonEn) : undefined,reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] }));
   }
   async planProposal(): Promise<PlanProposal & { inputRevision?: string }> {
     const row = await this.one(`SELECT id,status,input_revision AS \"inputRevision\",tasks_json AS \"tasksJson\",changes_json AS \"changesJson\",error,updated_at AS \"updatedAt\",plan_date AS \"planDate\" FROM plan_proposals WHERE user_id=$1 AND singleton=1`, [this.userId]);
@@ -587,8 +588,8 @@ export class PostgresLearningStore implements LearningRepository {
       }
       await this.client.query("UPDATE plan_tasks SET status='expired' WHERE user_id=$2 AND date < $1 AND status='pending'", [planDate, this.userId]);
       await this.client.query("DELETE FROM plan_tasks WHERE user_id=$2 AND date = $1 AND locked=FALSE AND status='pending'", [planDate, this.userId]);
-      for (const task of tasks) await this.client.query(`INSERT INTO plan_tasks (user_id, id,date,activity_id,plugin_id,kind,title,description,minutes,reason,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision)
-        VALUES ($15, $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,FALSE,'pending',$14)`, [task.id,task.date,task.activityId,task.pluginId,task.kind,task.title,task.description,task.minutes,task.reason,JSON.stringify(task.reviewQuestionIds ?? []),JSON.stringify(task.questionIds ?? []),task.focusSkillTag ?? null,task.questionKind ?? null,revision, this.userId]);
+      for (const task of tasks) await this.client.query(`INSERT INTO plan_tasks (user_id, id,date,activity_id,plugin_id,kind,title,description,minutes,reason,review_question_ids_json,question_ids_json,focus_skill_tag,question_kind,locked,status,revision,reason_en)
+        VALUES ($15, $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,FALSE,'pending',$14,$16)`, [task.id,task.date,task.activityId,task.pluginId,task.kind,task.title,task.description,task.minutes,task.reason,JSON.stringify(task.reviewQuestionIds ?? []),JSON.stringify(task.questionIds ?? []),task.focusSkillTag ?? null,task.questionKind ?? null,revision, this.userId, task.reasonEn ?? null]);
       const update = await this.client.query("UPDATE plan_proposals SET status='confirmed',updated_at=$1 WHERE user_id=$3 AND singleton=1 AND id=$2 AND status='ready'", [revision,id, this.userId]);
       if (update.rowCount !== 1) { await this.client.query("ROLLBACK"); return false; }
       await this.client.query("COMMIT"); return true;
@@ -597,11 +598,11 @@ export class PostgresLearningStore implements LearningRepository {
   async setPlanTask(id: string, changes: { locked?: boolean; status?: "pending" | "done" }): Promise<PlanTask | undefined> {
     if (changes.locked !== undefined) await this.client.query("UPDATE plan_tasks SET locked=$1 WHERE user_id=$3 AND id=$2", [changes.locked,id, this.userId]);
     if (changes.status !== undefined) await this.client.query("UPDATE plan_tasks SET status=$1 WHERE user_id=$3 AND id=$2", [changes.status,id, this.userId]);
-    const row = await this.one(`SELECT id,date,activity_id AS "activityId",plugin_id AS "pluginId",kind,title,description,minutes,reason,
+    const row = await this.one(`SELECT id,date,activity_id AS "activityId",plugin_id AS "pluginId",kind,title,description,minutes,reason,reason_en AS "reasonEn",
       review_question_ids_json AS "reviewQuestionIdsJson",question_ids_json AS "questionIdsJson",focus_skill_tag AS "focusSkillTag",question_kind AS "questionKind",locked,status
       FROM plan_tasks WHERE user_id=$2 AND id=$1 LIMIT 1`, [id, this.userId]);
     if (!row) return undefined;
-    return { id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] };
+    return { id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reasonEn:row.reasonEn ? String(row.reasonEn) : undefined,reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] };
   }
   async addCoachMessage(conversationId: string, role: CoachMessage["role"], text: string, questionId?: string): Promise<CoachMessage> {
     const message: CoachMessage = { id:randomUUID(),conversationId,role,text:text.slice(0,8000),createdAt:now() };

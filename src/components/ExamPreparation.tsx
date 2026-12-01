@@ -68,7 +68,7 @@ export function ExamPreparation({ preparation, busy, onBack, onStart }: {
     <header className="exam-prep-header"><strong>IELTS <span>{mock ? "Computer mock test" : "Computer practice"}</span></strong><button type="button" onClick={onBack} disabled={busy}>Back</button></header>
     <main className="exam-prep-body">
       <h1>{listening ? "Listening" : "Academic Reading"}</h1>
-      <p className="exam-prep-subtitle" data-shared-element={activeSharedName ? "" : undefined} style={activeSharedName ? { viewTransitionName: activeSharedName } : undefined}>{mock ? "组合模拟卷 · 由现有分段材料组合" : activity.title}</p>
+      <p className="exam-prep-subtitle" data-shared-element={activeSharedName ? "" : undefined} style={activeSharedName ? { viewTransitionName: activeSharedName } : undefined}>{mock ? "Combination paper · assembled from existing parts" : activity.title}</p>
       <div className="exam-prep-facts"><span><strong>{count}</strong> questions</span><span><strong>{mock ? `${minutes} minutes` : "Untimed"}</strong>{mock ? listening ? " including 2 minutes to check" : " in total" : " practice"}</span>{mock && <span><strong>{listening ? 4 : 3}</strong> {listening ? "parts" : "passages"}</span>}</div>
       <section className="exam-prep-instructions"><h2>Instructions</h2>
         <ul>

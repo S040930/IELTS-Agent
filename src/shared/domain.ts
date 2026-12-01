@@ -194,6 +194,8 @@ export interface PlanTask {
   description: string;
   minutes: number;
   reason: string;
+  /** English version of the AI-generated reason, stored alongside the Chinese one. */
+  reasonEn?: string;
   questionIds?: string[];
   focusSkillTag?: string;
   questionKind?: QuestionKind;

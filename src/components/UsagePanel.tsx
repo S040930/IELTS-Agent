@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { localeTag, t, useI18n } from "../i18n/index.js";
 import { api } from "../services/api.js";
 import type { UsageSummary } from "../shared/accounts.js";
 
-const tokenFormat = new Intl.NumberFormat("zh-CN");
 const usdFormat = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 8 });
 
 export function UsagePanel() {
+  const { locale } = useI18n();
+  const tokenFormat = useMemo(() => new Intl.NumberFormat(localeTag(locale)), [locale]);
   const [usage, setUsage] = useState<UsageSummary>();
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -16,7 +18,7 @@ export function UsagePanel() {
     void api.usage(controller.signal).then((value) => {
       if (!controller.signal.aborted) setUsage(value);
     }).catch((reason) => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "暂时无法读取用量。");
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : t("usage.readError"));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -25,33 +27,33 @@ export function UsagePanel() {
 
   return <section className="profile-form profile-edit usage-panel" aria-labelledby="usage-title" aria-busy={loading}>
     <div className="usage-heading">
-      <div><h2 id="usage-title">AI 用量与费用</h2><p className="profile-note">当前账号累计用量 · 费用为美元估算</p></div>
+      <div><h2 id="usage-title">{t("usage.title")}</h2><p className="profile-note">{t("usage.note")}</p></div>
       <button className="button button-soft button-small" type="button" disabled={loading} onClick={() => {
         setError("");
         setLoading(true);
         setRevision((value) => value + 1);
-      }}>刷新</button>
+      }}>{t("usage.refresh")}</button>
     </div>
     {error && <p className="login-error" role="alert">{error}</p>}
-    {loading && !usage && <p className="profile-note" role="status">正在读取用量…</p>}
+    {loading && !usage && <p className="profile-note" role="status">{t("usage.loading")}</p>}
     {usage && (["text", "voice"] as const).map((category) => {
       const models = usage.models.filter((model) => model.category === category);
       return <div className="usage-group" key={category}>
-        <h3>{category === "text" ? "文本模型" : "语音模型"}</h3>
+        <h3>{t(category === "text" ? "usage.text" : "usage.voice")}</h3>
         {models.length ? models.map((model) => <div className="usage-model" key={model.model}>
           <p className="usage-model-name">{model.model}</p>
           <dl className="usage-values">
-            <div><dt>输入 tokens</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.inputTokens)}</dd></div>
-            <div><dt>输出 tokens</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.outputTokens)}</dd></div>
-            <div><dt>合计 tokens</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.inputTokens + model.outputTokens)}</dd></div>
-            <div><dt>已估算费用</dt><dd>{model.estimatedUsd === null ? "—" : usdFormat.format(model.estimatedUsd)}</dd></div>
+            <div><dt>{t("usage.inputTokens")}</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.inputTokens)}</dd></div>
+            <div><dt>{t("usage.outputTokens")}</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.outputTokens)}</dd></div>
+            <div><dt>{t("usage.totalTokens")}</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.inputTokens + model.outputTokens)}</dd></div>
+            <div><dt>{t("usage.estimatedCost")}</dt><dd>{model.estimatedUsd === null ? "—" : usdFormat.format(model.estimatedUsd)}</dd></div>
           </dl>
-          {model.missingUsage > 0 && <p className="profile-note">{model.missingUsage} 次响应缺少 token 数据。</p>}
-          {model.missingPrice > 0 && <p className="profile-note">{model.missingPrice} 次响应缺少计价信息。</p>}
-        </div>) : <p className="profile-note">暂无使用记录。</p>}
+          {model.missingUsage > 0 && <p className="profile-note">{t("usage.missingUsage", { count: model.missingUsage })}</p>}
+          {model.missingPrice > 0 && <p className="profile-note">{t("usage.missingPrice", { count: model.missingPrice })}</p>}
+        </div>) : <p className="profile-note">{t("usage.empty")}</p>}
         {category === "voice" && <>
-          {usage.voiceCallsWithoutUsage > 0 && <p className="profile-note">{usage.voiceCallsWithoutUsage} 次通话暂无可统计的 token 数据。</p>}
-          <p className="profile-note">语音数据由浏览器转报，可能受连接中断影响。</p>
+          {usage.voiceCallsWithoutUsage > 0 && <p className="profile-note">{t("usage.voiceMissing", { count: usage.voiceCallsWithoutUsage })}</p>}
+          <p className="profile-note">{t("usage.voiceNote")}</p>
         </>}
       </div>;
     })}
