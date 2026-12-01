@@ -39,14 +39,21 @@
 
 在「口语练习」选择分段和话题，点「播放口语演示」可观看完整示例。九个话题均附本地双人配音、动态字幕和示例复盘，可暂停、重播或静音。演示无需百炼密钥或麦克风，结果仅在本次页面展示。
 
-本机在项目根目录的 `.env` 设置以下两项。Vercel 使用同名的服务端环境变量，修改后重新部署。口语和文字 AI 导师分别配置。
+在「完整模考」可启动三段口语模考。同一位 AI 考官通过一通 WebRTC 通话主持三段，考后生成四项评分、口语预估分及分段转写，并保存为当前账号的一条复盘。单项练习和模考均可在保存失败后重试同一份复盘。
+
+当季题库由登录后的 `/api/speaking/topics` 按需读取。更新 `server/content/speaking-bank.ts` 及其分段数据可切换考季。Part 2 题卡和对应的 Part 3 讨论题共用一份题卡记录。
+
+本机在项目根目录的 `.env` 设置以下配置（模型和音色可选）。Vercel 使用同名的服务端环境变量，修改后重新部署。口语和文字 AI 导师分别配置。
 
 ```dotenv
 DASHSCOPE_API_KEY=你的百炼密钥
 IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
+# 上海地域使用 你的业务空间ID.cn-shanghai.maas.aliyuncs.com
+IELTS_SPEAKING_MODEL=qwen3.8-omni-flash-realtime
+IELTS_SPEAKING_VOICE=Tina
 ```
 
-从百炼控制台复制与密钥同地域的业务空间域名（北京或新加坡），并开通 `qwen3.8-omni-flash-realtime`。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。
+`IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名（北京、上海或新加坡），并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。
 
 接入协议和地域域名见[百炼 WebRTC 接入文档](https://help.aliyun.com/zh/model-studio/omni-realtime-webrtc-access)。
 
@@ -62,7 +69,7 @@ IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
 
 ### PostgreSQL 集成验证
 
-`test/memory-postgres.test.ts` 在真实 PostgreSQL 中创建独立随机 schema，验证迁移、口语生成记忆、编辑/删除、账号隔离、开关、事务回滚和并发容量限制，结束后删除该 schema。未提供连接时跳过，不把普通单元测试通过当作数据库验证。使用可创建 schema 的临时测试库：
+`test/memory-postgres.test.ts` 在临时 PostgreSQL 数据库中创建独立随机 schema，验证记忆迁移与事务，以及跨连接的交卷、放弃、导师保存重试。结束后删除测试 schema。提供可创建 schema 的临时测试库即可运行以下命令。
 
 ```sh
 npm install --prefix /tmp/ielts-pg-test pg@8.16.3 --no-audit --no-fund

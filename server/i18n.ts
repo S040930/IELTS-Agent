@@ -119,6 +119,7 @@ const english: Record<string, string> = {
   "百炼返回的音频会话描述无效。": "Bailian returned an invalid audio session description.",
   "连接百炼超时或网络不可用，请重试。": "Connecting to Bailian timed out or the network is unavailable. Try again.",
   "学习导师暂时无法回复，请稍后重试。": "The study tutor can't reply right now. Please try again later.",
+  "导师请求编号无效。": "The tutor request ID is invalid.",
   "找不到当前练习或问题内容为空。": "The current practice could not be found or the question is empty.",
   "完整模考结束前，导师侧栏会暂停对话。提交后可以一起复盘。": "The tutor drawer pauses during the full mock test. Review together after submitting.",
   "找不到这次练习记录。": "This practice record could not be found.",

@@ -3,34 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- 防闪烁：与 src/App.tsx 的 applyTheme 保持同一解析算法，两处需同步修改 -->
-    <script>
-      (function () {
-        var mode;
-        try { mode = localStorage.getItem("ielts-theme"); } catch (error) { mode = null; }
-        var dark = mode === "dark" || ((mode === "system" || !mode) && matchMedia("(prefers-color-scheme: dark)").matches);
-        if (dark) document.documentElement.dataset.theme = "dark";
-        var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", dark ? "#0a0d13" : "#eaeef6");
-      })();
-    </script>
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#eaeef6" />
+    <script src="/initialize-theme.js" vite-ignore></script>
     <meta name="description" content="听力与阅读机考练习、实时 AI 口语和学习复盘。" />
     <title>不学雅思 · 英语学习工作室</title>
-    <!-- 防闪烁：与 src/i18n 的默认值和文案保持同步，首屏前先应用已保存的界面语言 -->
-    <script>
-      (function () {
-        var locale;
-        try { locale = localStorage.getItem("ielts-locale"); } catch (error) { locale = null; }
-        if (locale === "en") {
-          document.documentElement.lang = "en";
-          document.title = "English Studio · IELTS learning workspace";
-          var meta = document.querySelector('meta[name="description"]');
-          if (meta) meta.setAttribute("content", "Computer-based IELTS listening and reading practice, live AI speaking, and learning reviews.");
-        }
-      })();
-    </script>
   </head>
   <body>
     <div id="root"></div>

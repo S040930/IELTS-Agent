@@ -39,7 +39,7 @@ export class CoachService {
       ...(submittedResponse ? { submittedResponse: { correct: submittedResponse.correct, selected: submittedResponse.selected, correctAnswer: submittedResponse.correctAnswer, evidence: submittedResponse.evidence, explanation: submittedResponse.explanation } } : {}),
       sourceExcerpt: sourceExcerpt.slice(0, 6000),
     };
-    const tool = mode === "mock" && !submittedResponse ? undefined : this.toolHint(activity, question, snapshot);
+    const tool = mode === "mock" && !submittedResponse ? undefined : this.toolHint(activity, snapshot);
     return tool ? { ...snapshot, pluginToolHint: tool } : snapshot;
   }
 
@@ -48,13 +48,10 @@ export class CoachService {
       ?? "先找题干里的关键词，再回到相关段落或录音位置核对依据。提交后就能看到答案和解释。";
   }
 
-  toolHint(activity: Activity, question: Question, snapshot: LearnerSnapshot): string | undefined {
-    const tools = this.registry.activeManifests().filter((manifest) => manifest.id === activity.pluginId);
-    const manifest = tools[0];
-    if (!manifest) return undefined;
+  private toolHint(activity: Activity, snapshot: LearnerSnapshot): string | undefined {
     const name = activity.pluginId === "reading" ? "reading-evidence" : activity.pluginId === "listening" ? "listening-cue" : "";
     if (!name) return undefined;
-    return this.registry.coachTool(manifest.id, name)?.(snapshot);
+    return this.registry.coachTool(activity.pluginId, name)?.(snapshot);
   }
 
   async reply(userMessage: string, history: Array<{ role: "user" | "assistant"; content: string }>, snapshot: LearnerSnapshot & { sourceExcerpt: string }, locale: "zh" | "en" = "zh"): Promise<string> {

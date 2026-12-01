@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
 import { LearningStore } from "../server/db.js";
-import { exchangeSpeakingOffer } from "../server/services/speaking.js";
+import { defaultSpeakingModel, defaultSpeakingVoice, exchangeSpeakingOffer, speakingConfigurationError, speakingModel, speakingVoice } from "../server/services/speaking.js";
 import { parseSpeakingRecord, type SpeakingRecord } from "../src/shared/speaking.js";
 
 test("speaking history saves a retry once and only persists the supported text fields", () => {
@@ -31,9 +31,11 @@ test("SDP exchange pins upstream, forwards audio offer and translates provider a
   });
   const key = process.env.DASHSCOPE_API_KEY;
   const host = process.env.IELTS_REALTIME_HOST;
+  const model = process.env.IELTS_SPEAKING_MODEL;
   const offer = "v=0\r\nm=audio 9 RTP/AVP 0\r\n";
   const request = { headers: { "content-type": "application/sdp" }, async *[Symbol.asyncIterator]() { yield Buffer.from(offer); } } as unknown as IncomingMessage;
   try {
+    delete process.env.IELTS_SPEAKING_MODEL;
     process.env.DASHSCOPE_API_KEY = "test";
     process.env.IELTS_REALTIME_HOST = "demo.cn-beijing.maas.aliyuncs.com";
     assert.equal(await exchangeSpeakingOffer(request), offer);
@@ -41,6 +43,48 @@ test("SDP exchange pins upstream, forwards audio offer and translates provider a
     await assert.rejects(exchangeSpeakingOffer(request), /鉴权失败/);
     delete process.env.DASHSCOPE_API_KEY;
     await assert.rejects(exchangeSpeakingOffer(request), /DASHSCOPE_API_KEY/);
+  } finally {
+    if (key === undefined) delete process.env.DASHSCOPE_API_KEY; else process.env.DASHSCOPE_API_KEY = key;
+    if (host === undefined) delete process.env.IELTS_REALTIME_HOST; else process.env.IELTS_REALTIME_HOST = host;
+    if (model === undefined) delete process.env.IELTS_SPEAKING_MODEL; else process.env.IELTS_SPEAKING_MODEL = model;
+  }
+});
+
+test("speaking model defaults and can be overridden by IELTS_SPEAKING_MODEL", () => {
+  const previous = process.env.IELTS_SPEAKING_MODEL;
+  try {
+    delete process.env.IELTS_SPEAKING_MODEL;
+    assert.equal(speakingModel(), defaultSpeakingModel);
+    process.env.IELTS_SPEAKING_MODEL = "custom-realtime-model";
+    assert.equal(speakingModel(), "custom-realtime-model");
+  } finally {
+    if (previous === undefined) delete process.env.IELTS_SPEAKING_MODEL; else process.env.IELTS_SPEAKING_MODEL = previous;
+  }
+});
+
+test("speaking voice defaults and can be overridden by IELTS_SPEAKING_VOICE", () => {
+  const previous = process.env.IELTS_SPEAKING_VOICE;
+  try {
+    delete process.env.IELTS_SPEAKING_VOICE;
+    assert.equal(speakingVoice(), defaultSpeakingVoice);
+    process.env.IELTS_SPEAKING_VOICE = "Cherry";
+    assert.equal(speakingVoice(), "Cherry");
+  } finally {
+    if (previous === undefined) delete process.env.IELTS_SPEAKING_VOICE; else process.env.IELTS_SPEAKING_VOICE = previous;
+  }
+});
+
+test("realtime host accepts Beijing, Shanghai and Singapore workspaces", () => {
+  const key = process.env.DASHSCOPE_API_KEY;
+  const host = process.env.IELTS_REALTIME_HOST;
+  try {
+    process.env.DASHSCOPE_API_KEY = "test";
+    for (const region of ["cn-beijing", "cn-shanghai", "ap-southeast-1"]) {
+      process.env.IELTS_REALTIME_HOST = `demo.${region}.maas.aliyuncs.com`;
+      assert.equal(speakingConfigurationError(), null);
+    }
+    process.env.IELTS_REALTIME_HOST = "demo.us-east-1.maas.aliyuncs.com";
+    assert.match(speakingConfigurationError() ?? "", /业务空间域名/);
   } finally {
     if (key === undefined) delete process.env.DASHSCOPE_API_KEY; else process.env.DASHSCOPE_API_KEY = key;
     if (host === undefined) delete process.env.IELTS_REALTIME_HOST; else process.env.IELTS_REALTIME_HOST = host;

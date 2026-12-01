@@ -5,3 +5,5 @@ node_modules/
 dist/
 coverage/
 *.log
+/.claude/worktrees/
+/.claude/ui-check/

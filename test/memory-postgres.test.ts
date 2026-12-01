@@ -3,12 +3,13 @@ import { test } from "node:test";
 import { PostgresLearningStore } from "../server/postgres-store.js";
 import type { LearningMemory } from "../src/shared/memory.js";
 import type { SpeakingRecord } from "../src/shared/speaking.js";
+import { verifyAttemptTransitions } from "./fixtures/store-transitions.js";
 
 // Run against a disposable Postgres database. Install pg in a temporary directory
 // and set IELTS_TEST_PG_DRIVER to its ESM entry path when it is not locally installed.
-test("real Postgres migration, memory lifecycle, rollback and concurrent capacity", {
+test("real Postgres repository", {
   skip: !process.env.IELTS_TEST_POSTGRES_URL,
-}, async () => {
+}, async (t) => {
   const { Client } = await import(process.env.IELTS_TEST_PG_DRIVER ?? "pg");
   const client = new Client({ connectionString: process.env.IELTS_TEST_POSTGRES_URL });
   const schema = "memory_test_" + crypto.randomUUID().replaceAll("-", "");
@@ -67,6 +68,21 @@ test("real Postgres migration, memory lifecycle, rollback and concurrent capacit
     const rejected = { ...record, id: crypto.randomUUID() };
     await assert.rejects(store.saveSpeaking(rejected));
     assert.equal(await store.speakingRecord(rejected.id), undefined);
+
+    await t.test("terminal attempt actions and tutor retries across connections", async () => {
+      const connection = new Client({ connectionString: process.env.IELTS_TEST_POSTGRES_URL });
+      await connection.connect();
+      try {
+        await connection.query('SET search_path TO "' + schema + '"');
+        const second = new PostgresLearningStore(connection, "alice");
+        await verifyAttemptTransitions(store, second);
+        const requestId = crypto.randomUUID();
+        const messages = await Promise.all([store, second].map(repository => repository.saveCoachTurn("coach-test", requestId, "q1", "Question", "Reply")));
+        assert.deepEqual(messages[0], messages[1]);
+        assert.deepEqual((await store.coachHistory("coach-test")).map(({ role, text }) => [role, text]), [["user", "Question"], ["assistant", "Reply"]]);
+        assert.equal(await bob.coachReply("coach-test", requestId), undefined);
+      } finally { await connection.end(); }
+    });
   } finally {
     await client.query('DROP SCHEMA "' + schema + '" CASCADE');
     await client.end();

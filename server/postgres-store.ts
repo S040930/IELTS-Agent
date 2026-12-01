@@ -1,6 +1,6 @@
 import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
 import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, type Query } from "./accounts-store.js";
-import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
+import type { SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
 import { randomUUID } from "node:crypto";
 import type { Client } from "@neondatabase/serverless";
 import type {
@@ -12,14 +12,13 @@ import { StoreError } from "./store-error.js";
 import { planReplacementError } from "../src/shared/plan-rules.js";
 import { examDeadline, type ExamTiming } from "../src/shared/domain.js";
 import { assertActivity } from "../src/shared/validation.js";
+import { coachMessageId } from "../src/shared/coach.js";
+import { parseStoredJson as parse } from "./store-json.js";
+import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
 
 type Row = Record<string, unknown>;
 type QueryClient = Pick<Client, "query">;
 const now = () => new Date().toISOString();
-const parse = <T>(value: unknown, fallback: T): T => {
-  if (typeof value !== "string") return (value as T | null | undefined) ?? fallback;
-  try { return JSON.parse(value) as T; } catch { return fallback; }
-};
 const bool = (value: unknown) => value === true || value === 1 || value === "1";
 
 export class PostgresLearningStore implements LearningRepository {
@@ -33,7 +32,7 @@ export class PostgresLearningStore implements LearningRepository {
     } catch (error) { await this.client.query("ROLLBACK"); throw error; }
   }
 
-  async saveSpeaking(record: SpeakingRecord): Promise<void> {
+  async saveSpeaking(record: SpeakingSessionRecord): Promise<void> {
     await this.withMemoryLock(async () => {
       const inserted = await this.rows(`INSERT INTO speaking_sessions (user_id, id, part, topic, ended_at, record_json)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (user_id,id) DO NOTHING RETURNING id`,
@@ -81,12 +80,12 @@ export class PostgresLearningStore implements LearningRepository {
     });
   }
 
-  async speakingHistory(): Promise<SpeakingSummary[]> {
+  async speakingHistory(): Promise<SpeakingSessionSummary[]> {
     const result = await this.client.query('SELECT id, part, topic, ended_at AS "endedAt" FROM speaking_sessions WHERE user_id=$1 ORDER BY ended_at DESC, id', [this.userId]);
-    return result.rows as SpeakingSummary[];
+    return result.rows as SpeakingSessionSummary[];
   }
 
-  async speakingRecord(id: string): Promise<SpeakingRecord | undefined> {
+  async speakingRecord(id: string): Promise<SpeakingSessionRecord | undefined> {
     const row = await this.one("SELECT record_json FROM speaking_sessions WHERE user_id=$2 AND id=$1", [id, this.userId]);
     return row ? JSON.parse(String(row.record_json)) : undefined;
   }
@@ -337,20 +336,20 @@ export class PostgresLearningStore implements LearningRepository {
     const date = new Date(`${this.today()}T12:00:00+08:00`); date.setDate(date.getDate() + days); return date.toISOString().slice(0, 10);
   }
   async submitDraft(draft: AnswerDraft, activity: Activity, responses: QuestionResult[]): Promise<AttemptResult> {
-    const existing = await this.attempt(draft.attemptId);
-    if (existing) return existing;
     if (!["mock", "review", "practice"].includes(draft.mode)) throw new Error("练习模式无效");
     const submittedAt = now();
     const result: AttemptResult = { ...draft, pluginId: activity.pluginId, submittedAt, score: responses.filter((item) => item.correct).length, total: responses.length, responses, sample: activity.sample };
     await this.client.query("BEGIN");
     try {
-      const inserted = await this.client.query(`INSERT INTO attempts (user_id, id, activity_id, plugin_id, mode, answers_json, hinted_json, started_at, submitted_at, score, total, responses_json, sample, question_time_seconds_json, exam_timing_json)
-        VALUES ($15, $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (user_id, id) DO NOTHING RETURNING id`, [result.attemptId, result.activityId, result.pluginId, result.mode, JSON.stringify(result.answers), JSON.stringify(result.hintedQuestionIds), result.startedAt, submittedAt, result.score, result.total, JSON.stringify(responses), result.sample, JSON.stringify(result.questionTimeSeconds ?? {}), result.examTiming ? JSON.stringify(result.examTiming) : null, this.userId]);
-      if (inserted.rowCount !== 1) {
+      const claimed = await this.client.query("UPDATE drafts SET status='submitted', updated_at=$1 WHERE user_id=$3 AND id=$2 AND status='in_progress'", [submittedAt, draft.attemptId, this.userId]);
+      if (claimed.rowCount !== 1) {
+        const existing = await this.attempt(draft.attemptId);
+        if (!existing) throw new StoreError("这份练习已提交或已结束。");
         await this.client.query("COMMIT");
-        return (await this.attempt(draft.attemptId))!;
+        return existing;
       }
-      await this.client.query("UPDATE drafts SET status='submitted', updated_at=$1 WHERE user_id=$3 AND id=$2 AND status='in_progress'", [submittedAt, result.attemptId, this.userId]);
+      await this.client.query(`INSERT INTO attempts (user_id, id, activity_id, plugin_id, mode, answers_json, hinted_json, started_at, submitted_at, score, total, responses_json, sample, question_time_seconds_json, exam_timing_json)
+        VALUES ($15, $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, [result.attemptId, result.activityId, result.pluginId, result.mode, JSON.stringify(result.answers), JSON.stringify(result.hintedQuestionIds), result.startedAt, submittedAt, result.score, result.total, JSON.stringify(responses), result.sample, JSON.stringify(result.questionTimeSeconds ?? {}), result.examTiming ? JSON.stringify(result.examTiming) : null, this.userId]);
       for (const response of responses) {
         const prior = await this.one("SELECT streak FROM review_schedule WHERE user_id=$2 AND question_id=$1", [response.questionId, this.userId]);
         if (!prior && result.mode !== "review" && response.correct && response.independent) continue;
@@ -367,8 +366,6 @@ export class PostgresLearningStore implements LearningRepository {
       await this.client.query("COMMIT");
     } catch (error) {
       await this.client.query("ROLLBACK");
-      const committed = await this.attempt(draft.attemptId);
-      if (committed) return committed;
       throw error;
     }
     return result;
@@ -381,91 +378,13 @@ export class PostgresLearningStore implements LearningRepository {
     await this.client.query("INSERT INTO causes (user_id, id, attempt_id, question_id, skill_tag, cause, confirmed_at) VALUES ($7, $1,$2,$3,$4,$5,$6)", [randomUUID(), attemptId, questionId, skillTag, cause.slice(0, 120), now(), this.userId]);
   }
   async evidence(): Promise<SkillEvidence[]> {
-    const rows = await this.rows("SELECT plugin_id, mode, responses_json, question_time_seconds_json, submitted_at FROM attempts WHERE user_id=$1 ORDER BY submitted_at ASC", [this.userId]);
-    type FirstSeen = { pluginId: Section; first: QuestionResult; firstAt: string; firstIndependent?: QuestionResult; firstIndependentAt?: string };
-    const questions = new Map<string, FirstSeen>();
-    const timingSamples: Array<{ questionId: string; seconds: number; submittedAt: string }> = [];
-    const timed = new Set<string>();
-    for (const row of rows) {
-      if (row.mode === "review") continue;
-      const submittedAt = String(row.submitted_at);
-      const responses = parse(row.responses_json, [] as QuestionResult[]);
-      const times = parse(row.question_time_seconds_json, {} as Record<string, number>);
-      for (const response of responses) {
-        const current = questions.get(response.questionId);
-        const first = current ?? { pluginId: row.plugin_id as Section, first: response, firstAt: submittedAt };
-        if (response.independent && !first.firstIndependent) {
-          first.firstIndependent = response; first.firstIndependentAt = submittedAt;
-          const seconds = times[response.questionId];
-          if (!timed.has(response.questionId) && Number.isFinite(seconds) && seconds > 0 && seconds <= 86_400) {
-            timingSamples.push({ questionId: response.questionId, seconds, submittedAt }); timed.add(response.questionId);
-          }
-        }
-        questions.set(response.questionId, first);
-      }
-    }
-    const cutoff = Date.now() - 30 * 86_400_000;
-    const groups = new Map<string, SkillEvidence>();
-    for (const item of questions.values()) {
-      const response = item.firstIndependent ?? item.first;
-      const timestamp = item.firstIndependentAt ?? item.firstAt;
-      for (const tag of new Set([...item.first.skillTags, ...(item.firstIndependent?.skillTags ?? [])])) {
-        const id = `${item.pluginId}:${tag}`;
-        const current = groups.get(id) ?? { pluginId: item.pluginId, skillTag: tag, observed: 0, independent: 0, total: 0, hinted: 0, lastSeen: "", confidence: "emerging" as const, independentSamples: 0, recentTotal: 0, recentCorrect: 0, recentIndependentCorrect: 0, recentIndependentSamples: 0, recentHinted: 0, recentCauseCount: 0 };
-        current.total += 1;
-        current.independentSamples = (current.independentSamples ?? 0) + Number(Boolean(item.firstIndependent));
-        current.observed += Number(response.correct);
-        current.independent += Number(Boolean(item.firstIndependent?.correct && item.firstIndependent.skillTags.includes(tag)));
-        current.hinted += Number(!item.first.independent && item.first.skillTags.includes(tag));
-        if (timestamp > current.lastSeen) current.lastSeen = timestamp;
-        if (Date.parse(timestamp) >= cutoff) {
-          current.recentTotal = (current.recentTotal ?? 0) + 1;
-          current.recentCorrect = (current.recentCorrect ?? 0) + Number(response.correct);
-          current.recentIndependentCorrect = (current.recentIndependentCorrect ?? 0) + Number(Boolean(item.firstIndependent?.correct && item.firstIndependent.skillTags.includes(tag)));
-          current.recentIndependentSamples = (current.recentIndependentSamples ?? 0) + Number(Boolean(item.firstIndependent && Date.parse(item.firstIndependentAt ?? "") >= cutoff && item.firstIndependent.skillTags.includes(tag)));
-          current.recentHinted = (current.recentHinted ?? 0) + Number(Date.parse(item.firstAt) >= cutoff && !item.first.independent && item.first.skillTags.includes(tag));
-        }
-        groups.set(id, current);
-      }
-    }
-    const causes = await this.rows("SELECT question_id, skill_tag, cause, confirmed_at FROM causes WHERE user_id=$1 ORDER BY confirmed_at DESC", [this.userId]);
-    const causeMap = new Map<string, string>(); const causeSeen = new Set<string>();
-    for (const row of causes) {
-      const pluginId = questions.get(String(row.question_id))?.pluginId;
-      if (!pluginId) continue;
-      const tag = String(row.skill_tag); const groupId = `${pluginId}:${tag}`;
-      const unique = `${groupId}:${String(row.question_id)}`;
-      if (!causeSeen.has(unique)) {
-        causeSeen.add(unique);
-        const item = groups.get(groupId);
-        if (item && Date.parse(String(row.confirmed_at)) >= cutoff) item.recentCauseCount = (item.recentCauseCount ?? 0) + 1;
-      }
-      if (!causeMap.has(groupId)) causeMap.set(groupId, String(row.cause));
-    }
-    const timingByTag = new Map<string, { all: number[]; recent: number[] }>();
-    for (const sample of timingSamples) {
-      const response = questions.get(sample.questionId)?.firstIndependent;
-      const pluginId = questions.get(sample.questionId)?.pluginId;
-      if (!response || !pluginId) continue;
-      for (const tag of response.skillTags) {
-        const id = `${pluginId}:${tag}`; const values = timingByTag.get(id) ?? { all: [], recent: [] };
-        values.all.push(sample.seconds); if (Date.parse(sample.submittedAt) >= cutoff) values.recent.push(sample.seconds);
-        timingByTag.set(id, values);
-      }
-    }
-    const median = (values: number[]) => {
-      const sorted = [...values].sort((a, b) => a - b); if (!sorted.length) return undefined;
-      const middle = Math.floor(sorted.length / 2); return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2;
-    };
-    for (const [id, item] of groups) {
-      const counts = timingByTag.get(id);
-      item.confidence = item.total >= 8 ? "established" : item.total >= 3 ? "developing" : "emerging";
-      item.evidenceStatus = (item.independentSamples ?? 0) < 3 ? "insufficient" : "observed";
-      item.userConfirmedCause = causeMap.get(id);
-      item.recentMedianSeconds = median(counts?.recent ?? []);
-      item.lifetimeMedianSeconds = median(counts?.all ?? []);
-    }
-    return [...groups.values()].sort((a, b) => a.pluginId.localeCompare(b.pluginId) || a.skillTag.localeCompare(b.skillTag));
+    const [attempts, causes] = await Promise.all([
+      this.rows(`SELECT plugin_id, responses_json, question_time_seconds_json, submitted_at
+        FROM attempts WHERE user_id=$1 AND mode <> 'review' ORDER BY submitted_at ASC`, [this.userId]),
+      this.rows(`SELECT question_id, skill_tag, cause, confirmed_at
+        FROM causes WHERE user_id=$1 ORDER BY confirmed_at DESC`, [this.userId]),
+    ]);
+    return buildSkillEvidence(attempts as unknown as EvidenceAttemptRow[], causes as unknown as EvidenceCauseRow[]);
   }
 
   async attemptedQuestionIds(): Promise<string[]> {
@@ -604,12 +523,26 @@ export class PostgresLearningStore implements LearningRepository {
     if (!row) return undefined;
     return { id:String(row.id),date:String(row.date),activityId:String(row.activityId),pluginId:row.pluginId as Section,kind:row.kind as PlanTask["kind"],title:String(row.title),description:String(row.description),minutes:Number(row.minutes),reason:String(row.reason),reasonEn:row.reasonEn ? String(row.reasonEn) : undefined,reviewQuestionIds:parse(row.reviewQuestionIdsJson,[] as string[]),questionIds:parse(row.questionIdsJson,[] as string[]),focusSkillTag:row.focusSkillTag ? String(row.focusSkillTag) : undefined,questionKind:row.questionKind as PlanTask["questionKind"],locked:bool(row.locked),status:row.status as PlanTask["status"] };
   }
-  async addCoachMessage(conversationId: string, role: CoachMessage["role"], text: string, questionId?: string): Promise<CoachMessage> {
-    const message: CoachMessage = { id:randomUUID(),conversationId,role,text:text.slice(0,8000),createdAt:now() };
-    await this.client.query("INSERT INTO coach_messages (user_id, id,conversation_id,role,text,created_at,question_id) VALUES ($7, $1,$2,$3,$4,$5,$6)", [message.id,conversationId,role,message.text,message.createdAt,questionId ?? null, this.userId]); return message;
+  async coachReply(conversationId: string, requestId: string): Promise<CoachMessage | undefined> {
+    const row = await this.one(`SELECT id, conversation_id AS "conversationId", role, text, created_at AS "createdAt"
+      FROM coach_messages WHERE user_id=$1 AND conversation_id=$2 AND id=$3`, [this.userId, conversationId, coachMessageId(requestId, "assistant")]);
+    return row as CoachMessage | undefined;
+  }
+  async saveCoachTurn(conversationId: string, requestId: string, questionId: string, question: string, reply: string): Promise<CoachMessage> {
+    const message: CoachMessage = { id: coachMessageId(requestId, "assistant"), conversationId, role: "assistant", text: reply.slice(0, 8000), createdAt: now() };
+    try {
+      await this.client.query(`INSERT INTO coach_messages (user_id, id, conversation_id, role, text, created_at, question_id)
+        VALUES ($1,$2,$3,'user',$4,$5,$6), ($1,$7,$3,'assistant',$8,$5,$6)`,
+        [this.userId, coachMessageId(requestId, "user"), conversationId, question, message.createdAt, questionId, message.id, message.text]);
+    } catch (error) {
+      const existing = await this.coachReply(conversationId, requestId);
+      if (existing) return existing;
+      throw error;
+    }
+    return message;
   }
   async coachHistory(conversationId: string): Promise<CoachMessage[]> {
-    return (await this.rows(`SELECT id,conversation_id AS \"conversationId\",role,text,created_at AS \"createdAt\" FROM coach_messages WHERE user_id=$2 AND conversation_id=$1 ORDER BY created_at DESC LIMIT 20`,[conversationId, this.userId])).reverse().map((row) => ({id:String(row.id),conversationId:String(row.conversationId),role:row.role as CoachMessage["role"],text:String(row.text),createdAt:String(row.createdAt)}));
+    return (await this.rows(`SELECT id,conversation_id AS "conversationId",role,text,created_at AS "createdAt" FROM coach_messages WHERE user_id=$2 AND conversation_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20`, [conversationId, this.userId])).reverse() as unknown as CoachMessage[];
   }
   async close(): Promise<void> { /* The request-scoped Neon client is closed by its Vercel handler. */ }
 }

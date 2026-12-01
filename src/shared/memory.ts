@@ -1,4 +1,4 @@
-import type { SpeakingRecord } from "./speaking.js";
+import type { SpeakingSessionRecord } from "./speaking.js";
 
 export const MEMORY_LIMIT = 100;
 
@@ -14,8 +14,9 @@ export interface LearningMemory {
   active: boolean;
 }
 
-export function speakingMemory(record: SpeakingRecord): LearningMemory | null {
-  if (!record.feedback || !record.lines.some(line => line.role === "learner" && line.text.trim())) return null;
+export function speakingMemory(record: SpeakingSessionRecord): LearningMemory | null {
+  const lines = record.part === 0 ? Object.values(record.sections).flatMap(section => section.lines) : record.lines;
+  if (!record.feedback || !lines.some(line => line.role === "learner" && line.text.trim())) return null;
   return {
     id: "speaking-" + record.id, scope: "speaking", content: record.feedback.advice.slice(0, 800),
     source: "speaking", sourceId: record.id, topic: record.topic, updatedAt: record.endedAt, active: true,

@@ -7,7 +7,7 @@ import { parts } from "../src/services/speaking-topics.js";
 
 class Channel {
   readyState = "open";
-  sent: { type: string; session?: { turn_detection: unknown; modalities: string[]; instructions: string } }[] = [];
+  sent: { type: string; session?: { turn_detection: unknown; modalities: string[]; instructions: string; voice?: string } }[] = [];
   onmessage?: (event: { data: string }) => void;
   send(json: string) { this.sent.push(JSON.parse(json)); }
   emit(type: string, props = {}) { this.onmessage?.({ data: JSON.stringify({ type, ...props }) }); }
@@ -36,7 +36,7 @@ for (const contextFails of [false, true]) test(`context failure=${contextFails}:
     async getUserMedia() { return { getTracks: () => [track], getAudioTracks: () => [track] }; },
   } });
   t.mock.method(api, "speakingContext", async () => { if (contextFails) throw new Error("context unavailable"); return ({ memories: [{ id: "preference", content: "先给例子", scope: "speaking" as const, active: true, source: "user" as const, sourceId: null, topic: "", updatedAt: "" }] }); });
-  t.mock.method(api, "speakingOffer", async () => ({ answer: "answer", callId: "test-call" }));
+  t.mock.method(api, "speakingOffer", async () => ({ answer: "answer", callId: "test-call", voice: "Tina" }));
   const report = t.mock.method(api, "reportSpeakingUsage", async () => {});
   let phase: CallPhase = "connecting";
   let lines: SpeakingLine[] = [];
@@ -49,6 +49,7 @@ for (const contextFails of [false, true]) test(`context failure=${contextFails}:
     await call.start();
     remote.emit("session.created");
     assert.equal(remote.sent[0].session?.turn_detection, null);
+    assert.equal(remote.sent[0].session?.voice, "Tina");
     assert.doesNotMatch(remote.sent[0].session!.instructions, /先给例子/);
     assert.equal(attached, false);
     remote.emit("session.updated");
@@ -70,6 +71,8 @@ for (const contextFails of [false, true]) test(`context failure=${contextFails}:
     assert.deepEqual(lines, [{ id: "a", role: "learner", text: "A park." }]);
     assert.deepEqual(remote.sent.at(-1)?.session?.modalities, ["text"]);
     assert.equal(remote.sent.at(-1)!.session!.instructions.includes("先给例子"), !contextFails);
+    assert.match(remote.sent.at(-1)!.session!.instructions, /Assess only the supplied Part 2/);
+    assert.match(remote.sent.at(-1)!.session!.instructions, /"transcript":"A park\.".*"audioCommitted":true.*"sampleId":"P2-1"/);
     remote.emit("session.updated");
     assert.equal(remote.sent.at(-1)?.type, "response.create");
     remote.emit("response.created", { response: { id: "review" } });

@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore } from "react";
 import { en } from "./messages/en.js";
 import { zh } from "./messages/zh.js";
 import type { Locale, Message, MessageKey, MessageParams } from "./types.js";
@@ -26,9 +26,11 @@ export function localeTag(locale: Locale = current): string {
   return locale === "en" ? "en-GB" : "zh-CN";
 }
 
-function applyDocumentLocale(locale: Locale): void {
+function applyDocumentLocale(): void {
   if (typeof document === "undefined") return;
-  document.documentElement.lang = locale === "zh" ? "zh-Hans" : "en";
+  document.documentElement.lang = current === "zh" ? "zh-Hans" : "en";
+  document.title = t("app.title");
+  document.querySelector('meta[name="description"]')?.setAttribute("content", t("app.description"));
 }
 
 export function setLocale(next: Locale): void {
@@ -39,7 +41,7 @@ export function setLocale(next: Locale): void {
   } catch {
     // Storage is optional; the language still applies for this page.
   }
-  applyDocumentLocale(next);
+  applyDocumentLocale();
   for (const listener of listeners) listener();
 }
 
@@ -80,18 +82,4 @@ export function useI18n(): { locale: Locale; setLocale: typeof setLocale; t: typ
   return { locale, setLocale, t: translate };
 }
 
-if (typeof document !== "undefined") applyDocumentLocale(current);
-
-/**
- * Applies document-level language metadata. UI text itself re-renders through
- * `useI18n()`; no React context is required, so non-React modules can call `t()`.
- */
-export function I18nProvider({ children }: { children: ReactNode }) {
-  const locale = useLocale();
-  useEffect(() => {
-    applyDocumentLocale(locale);
-    document.title = t("app.title");
-    document.querySelector('meta[name="description"]')?.setAttribute("content", t("app.description"));
-  }, [locale]);
-  return <>{children}</>;
-}
+applyDocumentLocale();

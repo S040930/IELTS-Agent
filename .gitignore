@@ -21,3 +21,5 @@ coverage/
 .slide4-build/
 .playwright-cli/
 output/
+/.claude/worktrees/
+/.claude/ui-check/

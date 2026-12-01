@@ -1,11 +1,21 @@
 import type { IncomingMessage } from "node:http";
 import { HttpError } from "../http-error.js";
 
-export const speakingModel = "qwen3.8-omni-flash-realtime";
+export const defaultSpeakingModel = "qwen3.8-omni-flash-realtime";
+
+export function speakingModel(): string {
+  return process.env.IELTS_SPEAKING_MODEL?.trim() || defaultSpeakingModel;
+}
+
+export const defaultSpeakingVoice = "Tina";
+
+export function speakingVoice(): string {
+  return process.env.IELTS_SPEAKING_VOICE?.trim() || defaultSpeakingVoice;
+}
 
 export function speakingConfigurationError(): string | null {
   if (!process.env.DASHSCOPE_API_KEY?.trim()) return "实时口语尚未配置 DASHSCOPE_API_KEY。";
-  if (!/^[a-z0-9-]+\.(?:cn-beijing|ap-southeast-1)\.maas\.aliyuncs\.com$/i.test(process.env.IELTS_REALTIME_HOST ?? "")) {
+  if (!/^[a-z0-9-]+\.(?:cn-beijing|cn-shanghai|ap-southeast-1)\.maas\.aliyuncs\.com$/i.test(process.env.IELTS_REALTIME_HOST ?? "")) {
     return "请将 IELTS_REALTIME_HOST 设置为百炼控制台的业务空间域名。";
   }
   return null;
@@ -26,7 +36,7 @@ export async function exchangeSpeakingOffer(req: IncomingMessage): Promise<strin
   const offer = Buffer.concat(chunks).toString("utf8");
   if (!/^v=0\r?\n/.test(offer) || !/^m=audio /m.test(offer)) throw new HttpError("音频会话描述无效。");
   const url = new URL("/api/v1/webrtc/realtime", "https://" + process.env.IELTS_REALTIME_HOST);
-  url.searchParams.set("model", speakingModel);
+  url.searchParams.set("model", speakingModel());
   try {
     const response = await fetch(url, {
       method: "POST", headers: { Authorization: "Bearer " + process.env.DASHSCOPE_API_KEY, "Content-Type": "application/sdp" },

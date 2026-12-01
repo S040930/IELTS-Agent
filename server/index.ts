@@ -6,7 +6,8 @@ import type { AccountsStore } from "./accounts-store.js";
 import { voiceUsage } from "./services/model-usage.js";
 import { readJson, sendJson } from "./http-json.js";
 import { parseSpeakingRecord } from "../src/shared/speaking.js";
-import { exchangeSpeakingOffer, speakingConfigurationError, speakingModel } from "./services/speaking.js";
+import { exchangeSpeakingOffer, speakingConfigurationError, speakingModel, speakingVoice } from "./services/speaking.js";
+import { speakingBank } from "./content/speaking-bank.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { HttpError, errorResponse } from "./http-error.js";
@@ -388,16 +389,21 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       sendJson(res, 200, { ok: true });
       return;
     }
+    if (path === "/api/speaking/topics" && method === "GET") {
+      sendJson(res, 200, speakingBank);
+      return;
+    }
     if (path === "/api/speaking/context" && method === "GET") {
       sendJson(res, 200, { memories: relevantMemories(await store.memories(), "speaking", parsed.searchParams.get("topic") ?? "") });
       return;
     }
     if (path === "/api/speaking/sdp" && method === "POST") {
       const answer = await exchangeSpeakingOffer(req);
+      res.setHeader("X-IELTS-Speaking-Voice", speakingVoice());
       if (user) {
         const id = randomUUID();
         const region = process.env.IELTS_REALTIME_HOST!.split(".")[1]!;
-        await user.accounts.openVoiceCall(user.account.id, id, speakingModel, region);
+        await user.accounts.openVoiceCall(user.account.id, id, speakingModel(), region);
         res.setHeader("X-IELTS-Call-Id", id);
       }
       res.writeHead(200, { "content-type": "application/sdp", "cache-control": "no-store" });
@@ -740,6 +746,8 @@ export async function createApp(options: ServerOptions = {}): Promise<{
 
     if (path === "/api/coach" && method === "POST") {
       const body = await readJson(req, 24_000);
+      const requestId = requiredString(body, "requestId", 36);
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(requestId)) throw new HttpError("导师请求编号无效。");
       const conversationId = requiredString(body, "conversationId", 64);
       const activityId = requiredString(body, "activityId", 180);
       const questionId = requiredString(body, "questionId", 64);
@@ -747,12 +755,13 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       const activity = await resolveActivity(activityId);
       if (!activity || !userText) throw new HttpError("找不到当前练习或问题内容为空。");
       const attemptId = typeof body.attemptId === "string" ? body.attemptId : "";
-      const activeDraft = await store.draftForActivity(activityId);
-      if (activeDraft?.mode === "mock") throw new HttpError("完整模考结束前，导师侧栏会暂停对话。提交后可以一起复盘。", 403);
       const [draft, completed] = attemptId ? await Promise.all([store.draft(attemptId), store.attempt(attemptId)]) : [undefined, undefined];
       if (attemptId && !draft && !completed) throw new HttpError("找不到这次练习记录。", 404);
       if (draft && draft.activityId !== activityId) throw new HttpError("这次练习与当前材料不匹配。", 403);
       if (completed && completed.activityId !== activityId) throw new HttpError("这次练习与当前材料不匹配。", 403);
+      if (draft?.mode === "mock" || (!attemptId && !isMockActivityId(activityId) && (await store.draftForActivity(activityId))?.mode === "mock")) {
+        throw new HttpError("完整模考结束前，导师侧栏会暂停对话。提交后可以一起复盘。", 403);
+      }
       if (isMockActivityId(activityId)) {
         if (!completed) throw new HttpError("完整模考提交后才能和导师复盘。", 403);
         if (!completed.responses.some((item) => item.questionId === questionId)) throw new HttpError("这道题不在本次模考提交记录中。", 403);
@@ -761,10 +770,14 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       if (!question) throw new HttpError("找不到当前题目。", 404);
       if (draft && !activityQuestionScope(draft, activity).includes(questionId)) throw new HttpError("这道题不属于本次练习。");
       if (completed && !activityQuestionScope(completed, activity).includes(questionId)) throw new HttpError("这道题不属于这次已提交的练习。");
+      const saved = await store.coachReply(conversationId, requestId);
+      if (saved) { sendJson(res, 200, { message: saved }); return; }
       const response = completed?.activityId === activityId ? completed.responses.find((item) => item.questionId === questionId) : undefined;
-      const snapshot = await coach.snapshot(activity, question, draft, draft?.mode ?? completed?.mode ?? "practice", response);
-      const latest = await store.addCoachMessage(conversationId, "user", userText, questionId);
-      const history = (await store.coachHistory(conversationId)).filter((item) => item.id !== latest.id).map((item) => ({ role: item.role, content: item.text }));
+      const [snapshot, previousMessages] = await Promise.all([
+        coach.snapshot(activity, question, draft, draft?.mode ?? completed?.mode ?? "practice", response),
+        store.coachHistory(conversationId),
+      ]);
+      const history = previousMessages.map(({ role, text }) => ({ role, content: text }));
       let reply: string;
       try {
         reply = await coach.reply(userText, history, snapshot, locale);
@@ -772,7 +785,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         console.error(`[coach] ${error instanceof Error ? error.message : String(error)}`);
         throw new HttpError("学习导师暂时无法回复，请稍后重试。", 503);
       }
-      const message = await store.addCoachMessage(conversationId, "assistant", reply, questionId);
+      const message = await store.saveCoachTurn(conversationId, requestId, questionId, userText, reply);
       sendJson(res, 200, { message });
       return;
     }

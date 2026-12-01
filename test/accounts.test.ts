@@ -90,6 +90,7 @@ test("local accounts isolate profiles, learning history and model usage", async 
 
   assert.equal((await request("/api/bootstrap", undefined, "GET", undefined, { cookie: "ielts_demo_session=legacy" })).status, 401);
   assert.equal((await request("/api/usage")).status, 401);
+  assert.equal((await request("/api/speaking/topics")).status, 401);
   assert.equal((await request("/api/auth/session")).body.account, null);
   assert.equal((await submitRegistration({ email: "missing-username@example.test" })).status, 400);
   assert.equal((await submitRegistration({ username: "missing-email" })).status, 400);
@@ -97,6 +98,14 @@ test("local accounts isolate profiles, learning history and model usage", async 
   assert.equal((await submitRegistration({ username: "valid-username", email: "learner@bad..test" })).status, 400);
   const a = await register("Learner-A", "Learner-A+ielts@Example.Test");
   const b = await register("learner-b", "learner-b@example.test");
+  const aBank = await request("/api/speaking/topics", a);
+  const bBank = await request("/api/speaking/topics", b, "GET", undefined, { "x-ielts-locale": "en" });
+  assert.equal(aBank.status, 200);
+  assert.equal(bBank.status, 200);
+  assert.equal(aBank.headers.get("cache-control"), "no-store");
+  assert.deepEqual(aBank.body, bBank.body);
+  assert.equal(aBank.body.part1.length, 59);
+  assert.equal(aBank.body.cards.length, 95);
   const savedMemory = await request("/api/memory", a, "POST", { scope: "speaking", content: "先给一个例子", active: true });
   assert.equal(savedMemory.status, 200);
   const memoryId = savedMemory.body.id;
@@ -170,7 +179,7 @@ test("local accounts isolate profiles, learning history and model usage", async 
   assert.equal((await request(attemptPath + "/abandon", b, "POST", {})).status, 404);
 
   const conversationId = "same-key";
-  assert.equal((await request("/api/coach", a, "POST", { activityId, questionId: "read-q1", conversationId, message: "Private question" })).status, 200);
+  assert.equal((await request("/api/coach", a, "POST", { requestId: crypto.randomUUID(), activityId, questionId: "read-q1", conversationId, message: "Private question" })).status, 200);
   assert.equal(textRequests, 1);
   assert.equal((await request("/api/coach/history?conversationId=same-key", a)).body.messages.length, 2);
   assert.deepEqual((await request("/api/coach/history?conversationId=same-key", b)).body.messages, []);
@@ -190,6 +199,18 @@ test("local accounts isolate profiles, learning history and model usage", async 
   assert.equal((await request("/api/speaking/sessions", a, "POST", record)).status, 200);
   assert.deepEqual((await request("/api/speaking/sessions", b)).body.sessions, []);
   assert.equal((await request("/api/speaking/sessions/" + record.id, b)).status, 404);
+
+
+  const mockSection = { title: { zh: "公园", en: "Parks" }, lines: record.lines };
+  const mockRecord = { id: crypto.randomUUID(), part: 0, topic: "2026-09-12", endedAt: record.endedAt,
+    sections: { 1: mockSection, 2: mockSection, 3: mockSection }, feedback: null };
+  assert.equal((await request("/api/speaking/sessions", a, "POST", { ...mockRecord, sections: { 1: mockSection, 2: mockSection } })).status, 400);
+  const duplicateMock = () => request("/api/speaking/sessions", a, "POST", mockRecord);
+  assert.deepEqual((await Promise.all([duplicateMock(), duplicateMock()])).map(result => result.status), [200, 200]);
+  assert.equal((await request("/api/speaking/sessions", a)).body.sessions.filter((item: { part: number }) => item.part === 0).length, 1);
+  assert.deepEqual((await request("/api/speaking/sessions/" + mockRecord.id, a)).body, mockRecord);
+  assert.deepEqual((await request("/api/speaking/sessions", b)).body.sessions, []);
+  assert.equal((await request("/api/speaking/sessions/" + mockRecord.id, b)).status, 404);
 
   const rating = { band: null, note: "证据不足" };
   const feedback = { advice: "补充具体细节", quote: "", revision: "", criteria: { fluency: rating, grammar: rating, vocabulary: rating, pronunciation: rating } };

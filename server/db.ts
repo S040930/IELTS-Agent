@@ -1,5 +1,5 @@
 import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
-import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
+import type { SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -20,11 +20,11 @@ import type {
 import { StoreError } from "./store-error.js";
 import { planReplacementError } from "../src/shared/plan-rules.js";
 import { examDeadline, type ExamTiming } from "../src/shared/domain.js";
+import { coachMessageId } from "../src/shared/coach.js";
+import { parseStoredJson as parse } from "./store-json.js";
+import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
 
 const utcNow = () => new Date().toISOString();
-const parse = <T>(value: string | null | undefined, fallback: T): T => {
-  try { return value ? JSON.parse(value) as T : fallback; } catch { return fallback; }
-};
 
 type DraftRow = {
   id: string;
@@ -64,7 +64,7 @@ type AttemptRow = {
 export class LearningStore {
   readonly database: DatabaseSync;
 
-  saveSpeaking(record: SpeakingRecord): void {
+  saveSpeaking(record: SpeakingSessionRecord): void {
     this.database.exec("BEGIN IMMEDIATE");
     try {
       const result = this.database.prepare(`INSERT INTO speaking_sessions (id, part, topic, ended_at, record_json)
@@ -111,11 +111,11 @@ export class LearningStore {
     this.database.prepare("DELETE FROM learning_memories WHERE user_id=? AND id=?").run(this.learnerId, id);
   }
 
-  speakingHistory(): SpeakingSummary[] {
-    return this.database.prepare('SELECT id, part, topic, ended_at AS "endedAt" FROM speaking_sessions ORDER BY ended_at DESC, id').all() as unknown as SpeakingSummary[];
+  speakingHistory(): SpeakingSessionSummary[] {
+    return this.database.prepare('SELECT id, part, topic, ended_at AS "endedAt" FROM speaking_sessions ORDER BY ended_at DESC, id').all() as unknown as SpeakingSessionSummary[];
   }
 
-  speakingRecord(id: string): SpeakingRecord | undefined {
+  speakingRecord(id: string): SpeakingSessionRecord | undefined {
     const row = this.database.prepare("SELECT record_json FROM speaking_sessions WHERE id=?").get(id);
     return row ? JSON.parse(String(row.record_json)) : undefined;
   }
@@ -322,17 +322,22 @@ export class LearningStore {
   }
 
   submitDraft(draft: AnswerDraft, activity: Activity, responses: QuestionResult[]): AttemptResult {
-    const existing = this.database.prepare("SELECT * FROM attempts WHERE id=?").get(draft.attemptId) as AttemptRow | undefined;
-    if (existing) return this.toAttempt(existing);
     if (draft.mode !== "mock" && draft.mode !== "review" && draft.mode !== "practice") throw new Error("练习模式无效");
     const submittedAt = utcNow();
     const result: AttemptResult = { ...draft, pluginId: activity.pluginId, submittedAt, score: responses.filter((r) => r.correct).length, total: responses.length, responses, sample: activity.sample };
     this.database.exec("BEGIN IMMEDIATE;");
     try {
+      const claimed = this.database.prepare("UPDATE drafts SET status='submitted', updated_at=? WHERE id=? AND status='in_progress'")
+        .run(submittedAt, draft.attemptId);
+      if (claimed.changes !== 1) {
+        const existing = this.attempt(draft.attemptId);
+        if (!existing) throw new StoreError("这份练习已提交或已结束。");
+        this.database.exec("COMMIT;");
+        return existing;
+      }
       this.database.prepare(`INSERT INTO attempts (id,activity_id,plugin_id,mode,answers_json,hinted_json,started_at,submitted_at,score,total,responses_json,sample,question_time_seconds_json,exam_timing_json)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(result.attemptId, result.activityId, result.pluginId, result.mode, JSON.stringify(result.answers), JSON.stringify(result.hintedQuestionIds), result.startedAt, result.submittedAt, result.score, result.total, JSON.stringify(result.responses), Number(result.sample), JSON.stringify(result.questionTimeSeconds ?? {}), result.examTiming ? JSON.stringify(result.examTiming) : null);
-      this.database.prepare("UPDATE drafts SET status='submitted', updated_at=? WHERE id=? AND status='in_progress'").run(submittedAt, result.attemptId);
       const upsert = this.database.prepare(`INSERT INTO review_schedule
         (question_id, activity_id, plugin_id, streak, interval_days, due_date, last_result, last_seen)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -353,8 +358,6 @@ export class LearningStore {
       this.database.exec("COMMIT;");
     } catch (error) {
       this.database.exec("ROLLBACK;");
-      const committed = this.database.prepare("SELECT * FROM attempts WHERE id=?").get(draft.attemptId) as AttemptRow | undefined;
-      if (committed) return this.toAttempt(committed);
       throw error;
     }
     return result;
@@ -379,98 +382,11 @@ export class LearningStore {
   }
 
   evidence(): SkillEvidence[] {
-    const rows = this.database.prepare("SELECT plugin_id, mode, responses_json, question_time_seconds_json, submitted_at FROM attempts ORDER BY submitted_at ASC").all() as Array<{ plugin_id: Section; mode: ActivityMode; responses_json: string; question_time_seconds_json: string; submitted_at: string }>;
-    type FirstSeen = { pluginId: Section; first: QuestionResult; firstAt: string; firstIndependent?: QuestionResult; firstIndependentAt?: string };
-    const questions = new Map<string, FirstSeen>();
-    const timingSamples: Array<{ questionId: string; seconds: number; submittedAt: string }> = [];
-    const timed = new Set<string>();
-    for (const row of rows) {
-      if (row.mode === "review") continue;
-      const responses = parse(row.responses_json, [] as QuestionResult[]);
-      const times = parse(row.question_time_seconds_json, {} as Record<string, number>);
-      for (const response of responses) {
-        const current = questions.get(response.questionId);
-        const first = current ?? { pluginId: row.plugin_id, first: response, firstAt: row.submitted_at };
-        if (response.independent && !first.firstIndependent) {
-          first.firstIndependent = response;
-          first.firstIndependentAt = row.submitted_at;
-          const seconds = times[response.questionId];
-          if (!timed.has(response.questionId) && Number.isFinite(seconds) && seconds > 0 && seconds <= 86_400) {
-            timingSamples.push({ questionId: response.questionId, seconds, submittedAt: row.submitted_at });
-            timed.add(response.questionId);
-          }
-        }
-        questions.set(response.questionId, first);
-      }
-    }
-    const cutoff = Date.now() - 30 * 86_400_000;
-    const groups = new Map<string, SkillEvidence>();
-    for (const item of questions.values()) {
-      const response = item.firstIndependent ?? item.first;
-      const timestamp = item.firstIndependentAt ?? item.firstAt;
-      for (const tag of new Set([...item.first.skillTags, ...(item.firstIndependent?.skillTags ?? [])])) {
-        const id = `${item.pluginId}:${tag}`;
-        const current = groups.get(id) ?? { pluginId: item.pluginId, skillTag: tag, observed: 0, independent: 0, total: 0, hinted: 0, lastSeen: "", confidence: "emerging" as const, independentSamples: 0, recentTotal: 0, recentCorrect: 0, recentIndependentCorrect: 0, recentIndependentSamples: 0, recentHinted: 0, recentCauseCount: 0 };
-        current.total += 1;
-        current.independentSamples = (current.independentSamples ?? 0) + Number(Boolean(item.firstIndependent));
-        current.observed += Number(response.correct);
-        current.independent += Number(Boolean(item.firstIndependent?.correct && item.firstIndependent.skillTags.includes(tag)));
-        current.hinted += Number(!item.first.independent && item.first.skillTags.includes(tag));
-        if (timestamp > current.lastSeen) current.lastSeen = timestamp;
-        if (Date.parse(timestamp) >= cutoff) {
-          current.recentTotal = (current.recentTotal ?? 0) + 1;
-          current.recentCorrect = (current.recentCorrect ?? 0) + Number(response.correct);
-          current.recentIndependentCorrect = (current.recentIndependentCorrect ?? 0) + Number(Boolean(item.firstIndependent?.correct && item.firstIndependent.skillTags.includes(tag)));
-          current.recentIndependentSamples = (current.recentIndependentSamples ?? 0) + Number(Boolean(item.firstIndependent && Date.parse(item.firstIndependentAt ?? "") >= cutoff && item.firstIndependent.skillTags.includes(tag)));
-          current.recentHinted = (current.recentHinted ?? 0) + Number(Date.parse(item.firstAt) >= cutoff && !item.first.independent && item.first.skillTags.includes(tag));
-        }
-        groups.set(id, current);
-      }
-    }
-    const causes = this.database.prepare("SELECT question_id, skill_tag, cause, confirmed_at FROM causes ORDER BY confirmed_at DESC").all() as Array<{ question_id: string; skill_tag: string; cause: string; confirmed_at: string }>;
-    const causeMap = new Map<string, string>();
-    const causeSeen = new Set<string>();
-    for (const row of causes) {
-      const pluginId = questions.get(row.question_id)?.pluginId;
-      if (!pluginId) continue;
-      const key = `${pluginId}:${row.question_id}:${row.skill_tag}`;
-      const groupKey = `${pluginId}:${row.skill_tag}`;
-      if (!causeSeen.has(key)) {
-        causeSeen.add(key);
-        const item = groups.get(groupKey);
-        if (item && Date.parse(row.confirmed_at) >= cutoff) item.recentCauseCount = (item.recentCauseCount ?? 0) + 1;
-      }
-      if (!causeMap.has(groupKey)) causeMap.set(groupKey, row.cause);
-    }
-    const questionById = new Map([...questions.entries()].map(([questionId, item]) => [questionId, item.firstIndependent]));
-    const timesByTag = new Map<string, { all: number[]; recent: number[] }>();
-    for (const sample of timingSamples) {
-      const response = questionById.get(sample.questionId);
-      if (!response) continue;
-      for (const tag of response.skillTags) {
-        const pluginId = questions.get(sample.questionId)!.pluginId;
-        const key = `${pluginId}:${tag}`;
-        const values = timesByTag.get(key) ?? { all: [], recent: [] };
-        values.all.push(sample.seconds);
-        if (Date.parse(sample.submittedAt) >= cutoff) values.recent.push(sample.seconds);
-        timesByTag.set(key, values);
-      }
-    }
-    const median = (values: number[]) => {
-      const sorted = [...values].sort((a, b) => a - b);
-      if (!sorted.length) return undefined;
-      const middle = Math.floor(sorted.length / 2);
-      return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2;
-    };
-    for (const [id, item] of groups) {
-      const counts = timesByTag.get(id);
-      item.confidence = item.total >= 8 ? "established" : item.total >= 3 ? "developing" : "emerging";
-      item.evidenceStatus = (item.independentSamples ?? 0) < 3 ? "insufficient" : "observed";
-      item.userConfirmedCause = causeMap.get(id);
-      item.recentMedianSeconds = median(counts?.recent ?? []);
-      item.lifetimeMedianSeconds = median(counts?.all ?? []);
-    }
-    return [...groups.values()].sort((a, b) => a.pluginId.localeCompare(b.pluginId) || a.skillTag.localeCompare(b.skillTag));
+    const attempts = this.database.prepare(`SELECT plugin_id, responses_json, question_time_seconds_json, submitted_at
+      FROM attempts WHERE mode <> 'review' ORDER BY submitted_at ASC`).iterate() as unknown as Iterable<EvidenceAttemptRow>;
+    const causes = this.database.prepare(`SELECT question_id, skill_tag, cause, confirmed_at
+      FROM causes ORDER BY confirmed_at DESC`).iterate() as unknown as Iterable<EvidenceCauseRow>;
+    return buildSkillEvidence(attempts, causes);
   }
 
   attemptedQuestionIds(): string[] {
@@ -660,14 +576,28 @@ export class LearningStore {
       FROM plan_tasks WHERE id=? LIMIT 1`, id)[0];
   }
 
-  addCoachMessage(conversationId: string, role: CoachMessage["role"], text: string, questionId?: string): CoachMessage {
-    const message: CoachMessage = { id: crypto.randomUUID(), conversationId, role, text: text.slice(0, 8000), createdAt: utcNow() };
-    this.database.prepare("INSERT INTO coach_messages VALUES (?, ?, ?, ?, ?, ?)").run(message.id, conversationId, role, message.text, message.createdAt, questionId ?? null);
+  coachReply(conversationId: string, requestId: string): CoachMessage | undefined {
+    return this.database.prepare(`SELECT id, conversation_id AS conversationId, role, text, created_at AS createdAt
+      FROM coach_messages WHERE conversation_id=? AND id=?`).get(conversationId, coachMessageId(requestId, "assistant")) as CoachMessage | undefined;
+  }
+
+  saveCoachTurn(conversationId: string, requestId: string, questionId: string, question: string, reply: string): CoachMessage {
+    const message: CoachMessage = { id: coachMessageId(requestId, "assistant"), conversationId, role: "assistant", text: reply.slice(0, 8000), createdAt: utcNow() };
+    try {
+      this.database.prepare(`INSERT INTO coach_messages (id, conversation_id, role, text, created_at, question_id)
+        VALUES (?, ?, 'user', ?, ?, ?), (?, ?, 'assistant', ?, ?, ?)`)
+        .run(coachMessageId(requestId, "user"), conversationId, question, message.createdAt, questionId,
+          message.id, conversationId, message.text, message.createdAt, questionId);
+    } catch (error) {
+      const existing = this.coachReply(conversationId, requestId);
+      if (existing) return existing;
+      throw error;
+    }
     return message;
   }
 
   coachHistory(conversationId: string): CoachMessage[] {
-    const rows = this.database.prepare("SELECT id, conversation_id AS conversationId, role, text, created_at AS createdAt FROM coach_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 20").all(conversationId) as unknown as CoachMessage[];
+    const rows = this.database.prepare("SELECT id, conversation_id AS conversationId, role, text, created_at AS createdAt FROM coach_messages WHERE conversation_id=? ORDER BY created_at DESC, id DESC LIMIT 20").all(conversationId) as unknown as CoachMessage[];
     return rows.reverse();
   }
 

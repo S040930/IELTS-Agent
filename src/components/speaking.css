@@ -1,6 +1,10 @@
 /* 口语页：纯白浮面 + 清爽淡靛声学舞台 + 四维评分卡 */
 .page-content.speech-page { max-width: 1000px; }
+.app-frame:has(.speech-exam-live) :is(.side-rail, .rail-toolbar, .scroll-top-button) { display: none; }
+.app-frame:has(.speech-exam-live) .page-main { margin: 0; transition: none; }
 .speech-panel { padding: 24px 26px 28px; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-sm); }
+.speech-mock-band { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin: 16px 0; color: var(--ink); }
+.speech-mock-band strong { color: var(--accent-ink); font-size: 1.35rem; }
 .speech-heading, .speech-actions, .speech-signal { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .speech-heading { justify-content: space-between; }
 .speech-panel h2 { margin: 4px 0 8px; color: var(--ink); font-size: 17px; font-weight: 600; letter-spacing: -.015em; line-height: 1.35; }

@@ -1,7 +1,8 @@
 import type { LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
-import type { SpeakingRecord, SpeakingSummary } from "../shared/speaking.js";
+import type { CoachQuestion } from "../shared/coach.js";
+import type { SpeakingSessionRecord, SpeakingSessionSummary, SpeakingTopicBank } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
 import type { ActivityMode, AnswerDraft, AttemptResult, BootstrapData, CoachMessage, PublicActivity } from "../shared/domain.js";
 
@@ -10,6 +11,10 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+}
+
+export function errorMessage(value: unknown): string {
+  return value instanceof Error ? value.message : t("error.generic");
 }
 
 let accountId: string | undefined;
@@ -87,13 +92,14 @@ export const api = {
   setMemoryAutoSave: (enabled: boolean) => request("/api/memory-settings", { method: "PUT", body: JSON.stringify({ enabled }) }),
   deleteMemory: (id: string) => request("/api/memory/" + encodeURIComponent(id), { method: "DELETE" }),
   speakingContext: (topic: string) => request<{ memories: LearningMemory[] }>("/api/speaking/context?topic=" + encodeURIComponent(topic), undefined, undefined, 2000),
+  speakingTopics: (signal?: AbortSignal) => request<SpeakingTopicBank>("/api/speaking/topics", { signal }),
 
-  speakingHistory: () => request<{ sessions: SpeakingSummary[]; configurationError: string | null }>("/api/speaking/sessions"),
-  speakingRecord: (id: string) => request<SpeakingRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),
-  saveSpeaking: (record: SpeakingRecord) => request<{ id: string }>("/api/speaking/sessions", { method: "POST", body: JSON.stringify(record) }),
-  async speakingOffer(sdp: string, signal: AbortSignal): Promise<{ answer: string; callId: string | null }> {
+  speakingHistory: () => request<{ sessions: SpeakingSessionSummary[]; configurationError: string | null }>("/api/speaking/sessions"),
+  speakingRecord: (id: string) => request<SpeakingSessionRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),
+  saveSpeaking: (record: SpeakingSessionRecord) => request<{ id: string }>("/api/speaking/sessions", { method: "POST", body: JSON.stringify(record) }),
+  async speakingOffer(sdp: string, signal: AbortSignal): Promise<{ answer: string; callId: string | null; voice: string | null }> {
     const response = await fetch("/api/speaking/sdp", { method: "POST", headers: { "content-type": "application/sdp", ...accountHeaders() }, body: sdp, signal });
-    if (response.ok) return { answer: await response.text(), callId: response.headers.get("x-ielts-call-id") };
+    if (response.ok) return { answer: await response.text(), callId: response.headers.get("x-ielts-call-id"), voice: response.headers.get("x-ielts-speaking-voice") };
     if (response.status === 401) onUnauthorized?.();
     const body = await response.json().catch(() => ({}));
     throw new ApiError(body.error ?? t("error.speakingConnection"), response.status);
@@ -130,7 +136,7 @@ export const api = {
   saveDraft: (attemptId: string, answers: Record<string, string>, questionTimeSeconds: Record<string, number> | undefined, revision: number, keepalive = false) => request<{ draft: AnswerDraft }>("/api/attempts/" + attemptId + "/draft", { method: "PATCH", body: JSON.stringify({ answers, questionTimeSeconds, revision }), keepalive }),
   submit: (attemptId: string, answers: Record<string, string>, questionTimeSeconds?: Record<string, number>) => request<{ result: AttemptResult }>("/api/attempts/" + attemptId + "/submit", { method: "POST", body: JSON.stringify({ answers, questionTimeSeconds }) }),
   confirmCause: (attemptId: string, questionId: string, skillTag: string, cause: string) => bootstrapRequest("/api/attempts/" + attemptId + "/cause", { method: "POST", body: JSON.stringify({ questionId, skillTag, cause }) }),
-  askCoach: (conversationId: string, activityId: string, questionId: string, attemptId: string | undefined, message: string) => request<{ message: CoachMessage }>("/api/coach", { method: "POST", body: JSON.stringify({ conversationId, activityId, questionId, attemptId, message }) }, undefined, COACH_DEADLINE_MS),
+  askCoach: (question: CoachQuestion) => request<{ message: CoachMessage }>("/api/coach", { method: "POST", body: JSON.stringify(question) }, undefined, COACH_DEADLINE_MS),
   coachHistory: (conversationId: string) => request<{ messages: CoachMessage[] }>("/api/coach/history?conversationId=" + encodeURIComponent(conversationId)),
   markInterrupted: (attemptId: string, reason: string) => {
     void fetch("/api/attempts/" + attemptId + "/interrupt", { method: "POST", headers: { "content-type": "application/json", ...accountHeaders() }, body: JSON.stringify({ reason }), keepalive: true }).catch(() => undefined);

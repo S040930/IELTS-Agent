@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { t, useI18n } from "../i18n/index.js";
 import { demos } from "../services/speaking-demo.js";
-import type { SpeakingTopic } from "../services/speaking-topics.js";
+import type { SpeakingDemoTopic } from "../services/speaking-topics.js";
 import type { SpeakingPart, SpeakingRecord } from "../shared/speaking.js";
 import { SpeakingReview } from "./SpeakingReview.js";
 import { Icon } from "./Icon.js";
 
-interface Props { part: SpeakingPart; topic: SpeakingTopic; onExit: () => void }
+interface Props { part: SpeakingPart; topic: SpeakingDemoTopic; onExit: () => void }
 
 export function SpeakingDemo({ part, topic, onExit }: Props) {
   const [run, setRun] = useState(0);

@@ -34,14 +34,15 @@ export function ExamPreparation({ preparation, busy, onBack, onStart }: {
   const [playedSample, setPlayedSample] = useState(false);
   const [soundChecked, setSoundChecked] = useState(false);
   const [durations, setDurations] = useState<number[] | null>(null);
-  const [error, setError] = useState("");
+  const [materialError, setMaterialError] = useState("");
+  const [soundError, setSoundError] = useState("");
   const [preflightVersion, setPreflightVersion] = useState(0);
   const sources = useMemo(() => activity.audioSections?.map((part) => part.audioUrl) ?? (activity.audioUrl ? [activity.audioUrl] : []), [activity]);
   useEffect(() => {
     let cancelled = false;
     const cleanups: Array<() => void> = [];
     setDurations(null);
-    setError("");
+    setMaterialError("");
     const probes = sources.map((src) => new Promise<number>((resolve, reject) => {
       const audio = new Audio();
       audio.preload = "metadata";
@@ -55,7 +56,7 @@ export function ExamPreparation({ preparation, busy, onBack, onStart }: {
       cleanups.push(() => { window.clearTimeout(timeout); audio.onloadedmetadata = null; audio.ondurationchange = null; audio.onerror = null; audio.removeAttribute("src"); audio.load(); });
     }));
     void Promise.all(probes).then((values) => { if (!cancelled) setDurations(values); })
-      .catch((reason: Error) => { if (!cancelled) setError(reason.message); })
+      .catch((reason: Error) => { if (!cancelled) setMaterialError(reason.message); })
       .finally(() => cleanups.forEach((cleanup) => cleanup()));
     return () => { cancelled = true; cleanups.forEach((cleanup) => cleanup()); };
   }, [sources, preflightVersion]);
@@ -85,12 +86,13 @@ export function ExamPreparation({ preparation, busy, onBack, onStart }: {
       {listening && <section className="exam-sound-check"><h2>Sound check</h2><p>Put on your headphones. Play the sample and adjust the volume.</p>
         {/* preload must be applied before src, otherwise the browser starts fetching on mount. */}
         <audio ref={sample} preload="none" src="/assets/garden-workshop.wav" onPlaying={() => setPlayedSample(true)} />
-        <div className="exam-sound-controls"><button type="button" onClick={() => { setError(""); void sample.current?.play().catch(() => setError("The sound sample could not be played. Please try again.")); }}>Play Sound</button><label>Volume <input type="range" aria-label="Sound check volume" min="0" max="1" step="0.05" defaultValue="1" onChange={(event) => { if (sample.current) sample.current.volume = Number(event.target.value); }} /></label></div>
+        <div className="exam-sound-controls"><button type="button" onClick={() => { setSoundError(""); void sample.current?.play().catch(() => setSoundError("The sound sample could not be played. Please try again.")); }}>Play Sound</button><label>Volume <input type="range" aria-label="Sound check volume" min="0" max="1" step="0.05" defaultValue="1" onChange={(event) => { if (sample.current) sample.current.volume = Number(event.target.value); }} /></label></div>
         <label className="exam-sound-confirm"><input type="checkbox" checked={soundChecked} disabled={!playedSample} onChange={(event) => setSoundChecked(event.target.checked)} />I can hear the sound clearly{!mock && " (optional for practice)"}</label>
+        {soundError && <div className="exam-prep-error" role="alert">{soundError}</div>}
       </section>}
-      <div className="exam-preflight-status" role="status">{durations !== null ? "✓ Test materials are ready" : !error ? "Checking test materials…" : "Material check needs attention"}</div>
-      {error && <div className="exam-prep-error" role="alert">{error} <button type="button" onClick={() => { setError(""); setPreflightVersion((value) => value + 1); }}>Retry check</button></div>}
-      <footer className="exam-prep-footer"><p>Your timer starts when you select Start test.</p><button type="button" className="exam-start-button" disabled={!ready || busy || Boolean(error)} onClick={() => { sample.current?.pause(); void onStart(durations ?? []); }}>{busy ? "Starting…" : mock ? "Start test" : "Start practice"}<span aria-hidden="true"> →</span></button></footer>
+      <div className="exam-preflight-status" role="status">{durations !== null ? "✓ Test materials are ready" : materialError ? "Material check needs attention" : "Checking test materials…"}</div>
+      {materialError && <div className="exam-prep-error" role="alert">{materialError} <button type="button" onClick={() => setPreflightVersion((value) => value + 1)}>Retry check</button></div>}
+      <footer className="exam-prep-footer"><p>Your timer starts when you select Start test.</p><button type="button" className="exam-start-button" disabled={!ready || busy} onClick={() => { sample.current?.pause(); void onStart(durations ?? []); }}>{busy ? "Starting…" : mock ? "Start test" : "Start practice"}<span aria-hidden="true"> →</span></button></footer>
     </main>
   </div>;
 }

@@ -19,6 +19,7 @@ import { AiClient } from "../server/services/ai-client.js";
 import { listCompleteMocks, composeMock } from "../server/services/mock-sets.js";
 import { buildPlanningUnits, expandQuestionGroups, type PlanningUnit } from "../server/services/planning-units.js";
 import { api, ApiError, setUnauthorizedHandler } from "../src/services/api.js";
+import { verifyAttemptTransitions } from "./fixtures/store-transitions.js";
 
 let directory = "";
 let store: LearningStore;
@@ -174,6 +175,12 @@ describe("adaptive planning units", () => {  it("keeps connected group and share
 });
 
 describe("learning records and plugin host", () => {
+  it("gives only the first terminal action effect on the attempt and review schedule", async () => {
+    const otherConnection = new LearningStore(join(directory, "test.sqlite"));
+    try { await verifyAttemptTransitions(store, otherConnection); }
+    finally { otherConnection.close(); }
+  });
+
   it("persists per-question time, restores it, and excludes review from transfer evidence", async () => {
     const activity = readingPart(1, 1);
     const questionId = activity.questions[0]!.id;
@@ -685,28 +692,57 @@ describe("hardening regressions", () => {
       const activityId = mock.activity.id;
       const questionId = mock.activity.questions[0]!.id;
 
-      assert.equal((await dispatch("POST", "/api/coach", { conversationId: "coach-during", activityId, questionId, message: "给我答案" })).status, 403);
+      const ask = { requestId: crypto.randomUUID(), conversationId: "coach-during", activityId, questionId, message: "给我答案" };
+      assert.equal((await dispatch("POST", "/api/coach", ask)).status, 403);
+      assert.equal((await dispatch("POST", "/api/coach", { ...ask, attemptId: mock.draft.attemptId })).status, 403);
       assert.equal(calls, 0);
 
       const practice = await dispatch("POST", "/api/attempts", { activityId: "reading-part-1", mode: "practice" });
       assert.equal(practice.status, 201);
       const practiceAttemptId = (practice.json as unknown as { draft: { attemptId: string } }).draft.attemptId;
-      assert.equal((await dispatch("POST", "/api/coach", { conversationId: "coach-borrowed", activityId, questionId, attemptId: practiceAttemptId, message: "继续" })).status, 403);
+      assert.equal((await dispatch("POST", "/api/coach", { ...ask, attemptId: practiceAttemptId })).status, 403);
       assert.equal(calls, 0);
 
+      assert.equal((await dispatch("POST", "/api/mock/start", { section: "reading", mockId: paper.mockId })).status, 201);
       assert.equal((await dispatch("POST", `/api/attempts/${mock.draft.attemptId}/submit`, {})).status, 200);
-      const after = await dispatch("POST", "/api/coach", { conversationId: "coach-after", activityId, questionId, attemptId: mock.draft.attemptId, message: "为什么？" });
+      const after = await dispatch("POST", "/api/coach", { ...ask, attemptId: mock.draft.attemptId, message: "为什么？" });
       assert.equal(after.status, 200);
       assert.equal(calls, 1);
       assert.match(lastSnapshot, /submittedResponse/);
       assert.match(lastSnapshot, /A paragraph/);
 
-      assert.equal((await dispatch("POST", "/api/coach", { conversationId: "coach-no-attempt", activityId, questionId, message: "再来" })).status, 403);
+      assert.equal((await dispatch("POST", "/api/coach", ask)).status, 403);
       assert.equal(calls, 1);
 
-      const normal = await dispatch("POST", "/api/coach", { conversationId: "coach-practice", activityId: "reading-part-1", questionId: "reading-q-1-0", attemptId: practiceAttemptId, message: "提示" });
+      const normal = await dispatch("POST", "/api/coach", { requestId: crypto.randomUUID(), conversationId: "coach-practice", activityId: "reading-part-1", questionId: "reading-q-1-0", attemptId: practiceAttemptId, message: "提示" });
       assert.equal(normal.status, 200);
       assert.equal(calls, 2);
+    } finally { await app.close(); }
+  });
+
+  it("stores a tutor turn only after a successful reply and returns it on retries", async () => {
+    const activity = readingPart(1, 1);
+    const ai = new AiClient();
+    let calls = 0;
+    ai.complete = async (messages) => {
+      assert.equal(messages.filter(({ role }) => role === "user").length, 1);
+      if (++calls === 1) throw new Error("Test model unavailable");
+      return "Look at the first sentence.";
+    };
+    const app = await createApp({ dataDirectory: join(directory, "coach-retry"), activities: [activity], aiClient: ai, deferStartupPlanning: true });
+    try {
+      const dispatch = dispatcher(app);
+      const question = { requestId: crypto.randomUUID(), activityId: activity.id, questionId: activity.questions[0]!.id, conversationId: "coach-retry", message: "Where should I start?" };
+      assert.equal((await dispatch("POST", "/api/coach", { ...question, requestId: "" })).status, 400);
+      assert.equal((await dispatch("POST", "/api/coach", question)).status, 503);
+      assert.deepEqual(await app.store.coachHistory(question.conversationId), []);
+      const success = await dispatch("POST", "/api/coach", question);
+      assert.equal(success.status, 200);
+      const retry = await dispatch("POST", "/api/coach", question);
+      assert.deepEqual(retry, success);
+      assert.equal(calls, 2);
+      assert.deepEqual((await app.store.coachHistory(question.conversationId)).map(({ role, text }) => [role, text]),
+        [["user", question.message], ["assistant", "Look at the first sentence."]]);
     } finally { await app.close(); }
   });
 

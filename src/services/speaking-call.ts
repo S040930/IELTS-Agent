@@ -1,8 +1,10 @@
 import { memoryContext, type LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
-import { parseFeedback, type SpeakingFeedback, type SpeakingLine, type SpeakingPart } from "../shared/speaking.js";
+import type { SpeakingFeedback, SpeakingLine, SpeakingPart } from "../shared/speaking.js";
 import { api } from "./api.js";
-import { examinerInstructions, feedbackInstructions, type SpeakingTopic } from "./speaking-topics.js";
+import { SpeakingConnection, speakingMicrophone, type ModelEvent } from "./speaking-connection.js";
+import { speakingReviewRequest } from "./speaking-review.js";
+import { examinerInstructions, speakingTopicTitle, type SpeakingTopic } from "./speaking-topics.js";
 
 export type CallPhase = "connecting" | "preparing" | "speaking" | "reviewing";
 interface Events {
@@ -12,24 +14,10 @@ interface Events {
   audio: (stream: MediaStream) => void;
   finished: (lines: SpeakingLine[], feedback: SpeakingFeedback | null, reason: string) => void;
 }
-interface ModelEvent {
-  type: string; event_id?: string; item_id?: string; response_id?: string;
-  delta?: string; text?: string; stash?: string; transcript?: string;
-  response?: { id: string; status: string; usage?: unknown };
-}
-
 export class SpeakingCall {
   private memories: LearningMemory[] = [];
-  private peer?: RTCPeerConnection;
-  private usageCallId?: string;
-  private stream?: MediaStream;
-  private sender?: RTCRtpSender;
-  private eventsChannel?: RTCDataChannel;
-  private channels = new Set<RTCDataChannel>();
-  private seen = new Set<string>();
   private captions = new Map<string, SpeakingLine>();
   private confirmed = new Set<string>();
-  private controller = new AbortController();
   private timer?: ReturnType<typeof setTimeout>;
   private phase: CallPhase = "connecting";
   private configured = false;
@@ -38,24 +26,28 @@ export class SpeakingCall {
   private activeResponse?: string;
   private waitingCommit = false;
   private pendingResponse = false;
+  private committedAudio = new Set<string>();
   private pendingTranscripts = new Set<string>();
   private reviewStep: "idle" | "drain" | "configure" | "respond" = "idle";
   private reviewText = "";
   private reviewResponse?: string;
+  private reviewRequest?: ReturnType<typeof speakingReviewRequest>;
   private deadline = 0;
+
+  private connection = new SpeakingConnection({
+    ready: voice => this.initialize(voice),
+    event: event => this.receive(event),
+    audio: stream => this.events.audio(stream),
+    failed: reason => this.complete(null, reason),
+  });
 
   constructor(private part: SpeakingPart, private topic: SpeakingTopic, private events: Events) {}
 
-  private get closed() { return this.controller.signal.aborted; }
+  private get closed() { return this.connection.closed; }
 
   private setPhase(phase: CallPhase) {
     this.phase = phase;
     this.events.phase(phase);
-  }
-
-  private send(type: string, data: Record<string, unknown> = {}) {
-    if (this.eventsChannel?.readyState !== "open") throw new Error(t("speaking.error.channelClosed"));
-    this.eventsChannel.send(JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }));
   }
 
   private limit(ms: number, callback: () => void) {
@@ -67,74 +59,26 @@ export class SpeakingCall {
   remaining(): number { return Math.max(0, Math.ceil((this.deadline - Date.now()) / 1000)); }
 
   async start() {
+    let stream: MediaStream | undefined;
     try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") throw new Error(t("speaking.error.unsupported"));
       this.limit(45_000, () => this.complete(null, t("speaking.error.connectTimeout")));
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
-      if (this.closed) { stream.getTracks().forEach(track => track.stop()); return; }
-      this.stream = stream;
-      try { this.memories = (await api.speakingContext(t(this.topic.titleKey))).memories; }
-      catch { this.memories = []; }
-      if (this.closed) return;
-      const peer = new RTCPeerConnection();
-      this.peer = peer;
-      this.sender = peer.addTransceiver("audio", { direction: "sendrecv" }).sender;
-      peer.ontrack = ({ track }) => this.events.audio(new MediaStream([track]));
-      peer.ondatachannel = ({ channel }) => this.bind(channel);
-      this.bind(peer.createDataChannel("oai-events"));
-      peer.onconnectionstatechange = () => {
-        if (["disconnected", "failed", "closed"].includes(peer.connectionState)) this.complete(null, t("speaking.error.disconnected"));
-        else this.initialize();
-      };
-      await peer.setLocalDescription(await peer.createOffer());
-      if (peer.iceGatheringState !== "complete") {
-        await new Promise<void>((resolve, reject) => {
-          const cancel = () => reject(new Error(t("speaking.error.cancelled")));
-          if (this.closed) return cancel();
-          this.controller.signal.addEventListener("abort", cancel, { once: true });
-          peer.onicegatheringstatechange = () => {
-            if (peer.iceGatheringState !== "complete") return;
-            this.controller.signal.removeEventListener("abort", cancel);
-            peer.onicegatheringstatechange = null;
-            resolve();
-          };
-        });
+      stream = await speakingMicrophone();
+      if (!this.closed) {
+        try { this.memories = (await api.speakingContext(speakingTopicTitle(this.topic))).memories; }
+        catch { this.memories = []; }
       }
-      const { answer, callId } = await api.speakingOffer(peer.localDescription!.sdp, this.controller.signal);
-      this.usageCallId = callId ?? undefined;
-      if (!this.closed) await peer.setRemoteDescription({ type: "answer", sdp: answer.trim().replace(/\r?\n/g, "\r\n") + "\r\n" });
+      await this.connection.start(stream);
     } catch (error) {
-      const reason = error instanceof Error ? error : new Error(t("speaking.error.startFailed"));
-      const message = reason.name === "NotAllowedError" ? t("speaking.error.micDenied")
-        : reason.name === "NotFoundError" ? t("speaking.error.micMissing") : reason.message;
-      this.complete(null, message);
+      stream?.getTracks().forEach(track => track.stop());
+      this.complete(null, error instanceof Error ? error.message : t("speaking.error.startFailed"));
     }
   }
 
-  private bind(channel: RTCDataChannel) {
-    this.channels.add(channel);
-    channel.onopen = () => this.initialize();
-    channel.onclose = () => { if (channel === this.eventsChannel) this.complete(null, t("speaking.error.channelClosed")); };
-    channel.onmessage = ({ data }) => {
-      if (this.closed) return;
-      let event: ModelEvent;
-      try { event = JSON.parse(data); } catch { return; }
-      if (!event?.type || (event.event_id && this.seen.has(event.event_id))) return;
-      if (event.event_id) this.seen.add(event.event_id);
-      try {
-        if (event.type === "session.created") {
-          this.eventsChannel = channel;
-          this.initialize();
-        } else this.receive(event);
-      } catch { this.complete(null, t("speaking.error.eventFailed")); }
-    };
-  }
-
-  private initialize() {
-    if (this.closed || this.configured || this.peer?.connectionState !== "connected" || this.eventsChannel?.readyState !== "open") return;
+  private initialize(voice?: string) {
     this.configured = true;
-    this.send("session.update", { session: {
+    this.connection.send("session.update", { session: {
       modalities: ["text", "audio"], instructions: examinerInstructions(this.part, this.topic),
+      ...(voice ? { voice } : {}),
       input_audio_transcription: { model: "qwen3-asr-flash-realtime" },
       turn_detection: this.part === 2 ? null : { type: "server_vad", silence_duration_ms: 900 },
     } });
@@ -146,8 +90,7 @@ export class SpeakingCall {
     if (type === "session.updated") {
       if (this.reviewStep === "configure") {
         this.reviewStep = "respond";
-        this.send("conversation.item.create", { item: { type: "message", role: "user", content: [{ type: "input_text", text: "Give the written review. Quote only from these ASR transcripts of the learner: " + JSON.stringify([...this.captions.values()].filter(line => line.role === "learner" && this.confirmed.has(line.id)).map(line => line.text)) }] } });
-        this.send("response.create");
+        this.connection.send("response.create");
       } else if (this.phase === "connecting" && this.configured) {
         clearTimeout(this.timer);
         if (this.part === 2) {
@@ -164,14 +107,17 @@ export class SpeakingCall {
     if (type === "input_audio_buffer.speech_stopped") this.learnerSpeaking = false;
     if (type === "input_audio_buffer.committed") {
       this.waitingCommit = false;
-      if (event.item_id && !this.confirmed.has(event.item_id)) this.pendingTranscripts.add(event.item_id);
+      if (event.item_id) {
+        this.committedAudio.add(event.item_id);
+        if (!this.confirmed.has(event.item_id)) this.pendingTranscripts.add(event.item_id);
+      }
       if (this.part !== 2 && this.reviewStep !== "respond") this.pendingResponse = true;
       this.configureReviewWhenReady();
     }
     if (type === "response.created") {
       this.pendingResponse = false;
       this.activeResponse = event.response?.id;
-      if (this.reviewStep === "drain") this.send("response.cancel");
+      if (this.reviewStep === "drain") this.connection.send("response.cancel");
       if (this.reviewStep === "respond") this.reviewResponse = this.activeResponse;
     }
     this.caption(event);
@@ -183,15 +129,9 @@ export class SpeakingCall {
       this.reviewText = event.text ?? "";
     }
     if (type !== "response.done") return;
-    if (this.usageCallId && event.response?.id) {
-      void api.reportSpeakingUsage(this.usageCallId, event.response.id, event.response.usage).catch(() => undefined);
-    }
     if (this.activeResponse === event.response?.id) this.activeResponse = undefined;
     if (this.reviewStep === "respond" && this.reviewResponse && this.reviewResponse === event.response?.id) {
-      let feedback: SpeakingFeedback | null = null;
-      if (event.response.status === "completed") {
-        try { feedback = parseFeedback(JSON.parse(this.reviewText.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ""))); } catch { /* Preserve the transcript if the model returns incomplete JSON. */ }
-      }
+      const feedback = event.response.status === "completed" ? this.reviewRequest?.parse(this.reviewText) ?? null : null;
       this.complete(feedback, feedback ? "" : t("speaking.error.noFeedback"));
     } else if (this.phase === "speaking") this.events.status(t("speaking.status.yourTurn"));
     else this.configureReviewWhenReady();
@@ -220,15 +160,12 @@ export class SpeakingCall {
     this.setPhase("speaking");
     clearTimeout(this.timer);
     try {
-      const track = this.stream!.getAudioTracks()[0];
-      track.enabled = !this.muted;
-      await this.sender!.replaceTrack(track);
+      await this.connection.attachMicrophone(!this.muted);
       if (this.closed || this.reviewStep !== "idle") return;
       if (this.part === 2) this.limit(120_000, () => this.finish());
       else {
-        this.send("conversation.item.create", { item: { type: "message", role: "user", content: [{ type: "input_text", text: "Start the speaking interview. Ask the opening question now." }] } });
         this.pendingResponse = true;
-        this.send("response.create");
+        this.connection.say("Start the speaking interview. Ask the opening question now.");
       }
       this.events.status(t(this.part === 2 ? "speaking.status.part2" : "speaking.status.waitingExaminer"));
     } catch { this.complete(null, t("speaking.error.trackFailed")); }
@@ -236,19 +173,11 @@ export class SpeakingCall {
 
   mute(value: boolean) {
     this.muted = value;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !value;
+    this.connection.setMicrophone(!value);
   }
 
   async level(): Promise<number> {
-    if (!this.peer || this.closed || this.phase !== "speaking") return 0;
-    const stats = await this.peer.getStats();
-    let volume = 0;
-    stats.forEach(entry => {
-      if (entry.kind === "audio" && (entry.type === "inbound-rtp" || (!this.muted && entry.type === "media-source"))) {
-        volume = Math.max(volume, Number(entry.audioLevel) || 0);
-      }
-    });
-    return Math.min(1, volume * 4);
+    return this.phase === "speaking" ? this.connection.level(this.muted) : 0;
   }
 
   finish() {
@@ -256,37 +185,41 @@ export class SpeakingCall {
     if (this.phase !== "speaking") { this.complete(null, ""); return; }
     this.setPhase("reviewing");
     this.reviewStep = "drain";
-    for (const track of this.stream?.getTracks() ?? []) track.stop();
+    this.connection.stopMicrophone();
     this.limit(30_000, () => this.complete(null, t("speaking.error.feedbackTimeout")));
     try {
       if (this.part === 2 || this.learnerSpeaking) {
         this.waitingCommit = true;
-        if (this.part === 2) this.send("input_audio_buffer.commit");
+        if (this.part === 2) this.connection.send("input_audio_buffer.commit");
       }
-      if (this.activeResponse) this.send("response.cancel");
+      if (this.activeResponse) this.connection.send("response.cancel");
       this.configureReviewWhenReady();
     } catch { this.complete(null, t("speaking.error.feedbackConnect")); }
   }
 
   private configureReviewWhenReady() {
     if (this.reviewStep !== "drain" || this.activeResponse || this.pendingResponse || this.waitingCommit || this.pendingTranscripts.size) return;
+    const lines = this.reviewLines();
+    const transcripts = new Map(lines.filter(line => line.role === "learner").map(line => [line.id, line.text]));
+    const sources = new Set([...this.committedAudio, ...transcripts.keys()]);
+    this.reviewRequest = speakingReviewRequest(getLocale(), "practice", [{
+      part: this.part,
+      task: [this.topic.prompt, ...(this.topic.cues ?? [])].join("\n"),
+      questions: lines.filter(line => line.role === "examiner").map(line => line.text),
+      answers: [...sources].map(itemId => ({ itemId, transcript: transcripts.get(itemId), audioCommitted: this.committedAudio.has(itemId) })),
+    }], memoryContext(this.memories));
+    if (!this.reviewRequest.hasAnswers) { this.complete(null, t("speaking.error.noFeedback")); return; }
     this.reviewStep = "configure";
-    this.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: feedbackInstructions(getLocale()) + memoryContext(this.memories) } });
+    this.connection.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: this.reviewRequest.instructions } });
+  }
+
+  private reviewLines() {
+    return [...this.captions.values()].filter(line => this.confirmed.has(line.id) && line.text.trim());
   }
 
   private complete(feedback: SpeakingFeedback | null, reason: string) {
     if (this.closed) return;
-    const lines = [...this.captions.values()].filter(line => this.confirmed.has(line.id) && line.text.trim());
-    if (feedback) {
-      const words = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const quote = words(feedback.quote);
-      const sample = lines.filter(line => line.role === "learner");
-      if (!quote || !sample.some(line => (" " + words(line.text) + " ").includes(" " + quote + " "))) {
-        feedback.quote = "";
-        feedback.revision = "";
-      }
-      if (!sample.length) feedback = null;
-    }
+    const lines = this.reviewLines();
     this.close();
     this.events.finished(lines, feedback, reason);
   }
@@ -295,11 +228,7 @@ export class SpeakingCall {
 
   private close() {
     if (this.closed) return;
-    this.controller.abort();
     clearTimeout(this.timer);
-    this.stream?.getTracks().forEach(track => track.stop());
-    this.peer?.getReceivers().forEach(receiver => receiver.track?.stop());
-    for (const channel of this.channels) channel.close();
-    this.peer?.close();
+    this.connection.close();
   }
 }

@@ -8,17 +8,8 @@ import { Client } from "@neondatabase/serverless";
 import { del, put } from "@vercel/blob";
 import type { Activity } from "../src/shared/domain.js";
 import { assertActivity } from "../src/shared/validation.js";
+import { loadLocalEnv } from "../server/local-env.js";
 
-function loadLocalEnv(): void {
-  for (const name of [".env.local", ".env"]) {
-    const file = resolve(name);
-    if (!existsSync(file)) continue;
-    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
-      const match = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
-      if (match && !process.env[match[1]!]) process.env[match[1]!] = match[2]!.replace(/^(["'])(.*)\1$/, "$2");
-    }
-  }
-}
 const mime: Record<string, string> = { ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".webm": "audio/webm" };
 const audioName = (url: string) => {
   const match = url.match(/^\/media\/([a-f0-9-]{36}\.(?:wav|m4a|mp3|ogg|webm))$/i);
@@ -26,7 +17,7 @@ const audioName = (url: string) => {
   return match[1]!;
 };
 
-loadLocalEnv();
+loadLocalEnv(".env.local", ".env");
 const databaseUrl = process.env.DATABASE_URL;
 const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
 if (!databaseUrl || !blobToken) throw new Error("请配置 DATABASE_URL 和 BLOB_READ_WRITE_TOKEN。");
