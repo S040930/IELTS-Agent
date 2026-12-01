@@ -349,8 +349,15 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       return;
     }
 
+    if (path === "/api/memory-settings" && method === "PUT") {
+      const input = await readJson(req, 1000);
+      if (typeof input.enabled !== "boolean") throw new HttpError("自动保存设置无效。");
+      await store.setMemoryAutoSave(input.enabled);
+      sendJson(res, 200, { enabled: input.enabled });
+      return;
+    }
     if (path === "/api/memory" && method === "GET") {
-      sendJson(res, 200, { memories: await store.memories() });
+      sendJson(res, 200, { memories: await store.memories(), autoSave: await store.memoryAutoSave() });
       return;
     }
     if ((path === "/api/memory" && method === "POST") || (path.startsWith("/api/memory/") && method === "PUT")) {
@@ -363,7 +370,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       if (!content || !["all", "reading", "listening", "speaking"].includes(String(scope)) || typeof input.active !== "boolean") throw new HttpError("学习记忆内容或适用科目无效。");
       const memory: LearningMemory = {
         id, scope: scope as LearningMemory["scope"], content, active: input.active,
-        source: "user", sourceId: existing?.sourceId ?? null, topic: existing?.topic ?? "", updatedAt: new Date().toISOString(),
+        source: existing && existing.content === content && existing.scope === scope ? existing.source : "user", sourceId: existing?.sourceId ?? null, topic: existing?.topic ?? "", updatedAt: new Date().toISOString(),
       };
       await store.saveMemory(memory);
       sendJson(res, 200, memory);

@@ -1,4 +1,4 @@
-import { speakingMemory, type LearningMemory } from "../src/shared/memory.js";
+import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
 import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, type Query } from "./accounts-store.js";
 import type { SpeakingRecord, SpeakingSummary } from "../src/shared/speaking.js";
 import { randomUUID } from "node:crypto";
@@ -23,28 +23,62 @@ const parse = <T>(value: unknown, fallback: T): T => {
 const bool = (value: unknown) => value === true || value === 1 || value === "1";
 
 export class PostgresLearningStore implements LearningRepository {
+  private async withMemoryLock<T>(action: () => Promise<T>): Promise<T> {
+    await this.client.query("BEGIN");
+    try {
+      await this.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1295337002))", [this.userId]);
+      const result = await action();
+      await this.client.query("COMMIT");
+      return result;
+    } catch (error) { await this.client.query("ROLLBACK"); throw error; }
+  }
+
   async saveSpeaking(record: SpeakingRecord): Promise<void> {
-    const memory = speakingMemory(record);
-    await this.client.query(`WITH inserted AS (
-      INSERT INTO speaking_sessions (user_id, id, part, topic, ended_at, record_json)
-      VALUES ($6, $1, $2, $3, $4, $5) ON CONFLICT (user_id, id) DO NOTHING RETURNING user_id
-    ) INSERT INTO learning_memories (user_id, id, record_json)
-      SELECT user_id, $7, $8 FROM inserted WHERE $7::text IS NOT NULL ON CONFLICT (user_id,id) DO NOTHING`,
-      [record.id, record.part, record.topic, record.endedAt, JSON.stringify(record), this.userId, memory?.id ?? null, memory ? JSON.stringify(memory) : null]);
+    await this.withMemoryLock(async () => {
+      const inserted = await this.rows(`INSERT INTO speaking_sessions (user_id, id, part, topic, ended_at, record_json)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (user_id,id) DO NOTHING RETURNING id`,
+        [this.userId, record.id, record.part, record.topic, record.endedAt, JSON.stringify(record)]);
+      const memory = speakingMemory(record);
+      if (inserted.length && memory && await this.memoryAutoSave() && await this.memoryCount() < MEMORY_LIMIT) await this.writeMemory(memory);
+    });
   }
 
   async memories(): Promise<LearningMemory[]> {
-    return (await this.rows("SELECT record_json FROM learning_memories WHERE user_id=$1", [this.userId]))
+    return (await this.rows("SELECT record_json FROM learning_memories WHERE user_id=$1 ORDER BY record_json::jsonb->>'updatedAt' DESC, id LIMIT 100", [this.userId]))
       .map(row => JSON.parse(String(row.record_json)) as LearningMemory);
   }
 
+  private async memoryCount(): Promise<number> {
+    return Number((await this.one("SELECT count(*) AS count FROM learning_memories WHERE user_id=$1", [this.userId]))!.count);
+  }
+
+  async memoryAutoSave(): Promise<boolean> {
+    return (await this.one("SELECT enabled FROM memory_settings WHERE user_id=$1", [this.userId]))?.enabled !== false;
+  }
+
+  async setMemoryAutoSave(enabled: boolean): Promise<void> {
+    await this.withMemoryLock(async () => {
+      await this.client.query("INSERT INTO memory_settings (user_id,enabled) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET enabled=excluded.enabled", [this.userId, enabled]);
+    });
+  }
+
   async saveMemory(memory: LearningMemory): Promise<void> {
+    await this.withMemoryLock(async () => {
+      const existing = await this.one("SELECT id FROM learning_memories WHERE user_id=$1 AND id=$2", [this.userId, memory.id]);
+      if (!existing && await this.memoryCount() >= MEMORY_LIMIT) throw new StoreError("学习记忆已达 100 条，请先删除不再需要的记忆。");
+      await this.writeMemory(memory);
+    });
+  }
+
+  private async writeMemory(memory: LearningMemory): Promise<void> {
     await this.client.query(`INSERT INTO learning_memories (user_id,id,record_json) VALUES ($1,$2,$3)
       ON CONFLICT (user_id,id) DO UPDATE SET record_json=excluded.record_json`, [this.userId, memory.id, JSON.stringify(memory)]);
   }
 
   async deleteMemory(id: string): Promise<void> {
-    await this.client.query("DELETE FROM learning_memories WHERE user_id=$1 AND id=$2", [this.userId, id]);
+    await this.withMemoryLock(async () => {
+      await this.client.query("DELETE FROM learning_memories WHERE user_id=$1 AND id=$2", [this.userId, id]);
+    });
   }
 
   async speakingHistory(): Promise<SpeakingSummary[]> {
@@ -171,6 +205,7 @@ export class PostgresLearningStore implements LearningRepository {
         await initializeAccountAvatars(query);
         await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (2)");
       }
+      await this.client.query("CREATE TABLE IF NOT EXISTS memory_settings (user_id TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL)");
       await this.client.query(`CREATE TABLE IF NOT EXISTS learning_memories (
         user_id TEXT NOT NULL, id TEXT NOT NULL, record_json TEXT NOT NULL,
         PRIMARY KEY (user_id, id)

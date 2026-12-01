@@ -80,11 +80,12 @@ const bootstrapRequest = (path: string, init?: RequestInit) => request<Bootstrap
 
 export const api = {
   serverNow,
-  memories: () => request<{ memories: LearningMemory[] }>("/api/memory"),
+  memories: () => request<{ memories: LearningMemory[]; autoSave: boolean }>("/api/memory"),
   saveMemory: (input: Pick<LearningMemory, "content" | "scope" | "active">, id?: string) =>
     request<LearningMemory>("/api/memory" + (id ? "/" + encodeURIComponent(id) : ""), { method: id ? "PUT" : "POST", body: JSON.stringify(input) }),
+  setMemoryAutoSave: (enabled: boolean) => request("/api/memory-settings", { method: "PUT", body: JSON.stringify({ enabled }) }),
   deleteMemory: (id: string) => request("/api/memory/" + encodeURIComponent(id), { method: "DELETE" }),
-  speakingContext: (topic: string) => request<{ memories: LearningMemory[] }>("/api/speaking/context?topic=" + encodeURIComponent(topic)),
+  speakingContext: (topic: string) => request<{ memories: LearningMemory[] }>("/api/speaking/context?topic=" + encodeURIComponent(topic), undefined, undefined, 2000),
 
   speakingHistory: () => request<{ sessions: SpeakingSummary[]; configurationError: string | null }>("/api/speaking/sessions"),
   speakingRecord: (id: string) => request<SpeakingRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),

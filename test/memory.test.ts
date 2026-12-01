@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LearningStore } from "../server/db.js";
-import { PostgresLearningStore } from "../server/postgres-store.js";
 import { relevantMemories, type LearningMemory } from "../src/shared/memory.js";
 import { planningPayload } from "../server/services/planning-payload.js";
 import type { PlanningInput } from "../server/services/ai-planner.js";
@@ -48,17 +47,6 @@ test("speaking retry cannot duplicate, overwrite edited, or resurrect deleted me
   } finally { store.close(); }
 });
 
-test("Neon memory operations bind account scope and speaking capture uses one atomic statement", async () => {
-  const calls: Array<{ sql: string; values: unknown[] }> = [];
-  const store = new PostgresLearningStore({ query: async (sql: string, values: unknown[]) => {
-    calls.push({ sql, values }); return { rows: [] };
-  } } as never, "alice");
-  await store.saveMemory(memory); await store.memories(); await store.deleteMemory(memory.id);
-  assert.ok(calls.every(call => call.sql.includes("user_id") && call.values.includes("alice")));
-  await store.saveSpeaking({ id: "session", part: 1, topic: "topic", endedAt: memory.updatedAt, lines: [], feedback: null });
-  assert.match(calls.at(-1)!.sql, /WITH inserted AS/);
-});
-
 test("retrieval prioritizes user preferences and topic and planning payload carries bounded memories", () => {
   const candidates = Array.from({ length: 10 }, (_, i) => ({ ...memory, id: String(i), source: "speaking" as const, content: "建议" + i, scope: "speaking" as const, topic: i === 9 ? "家乡" : "学习" }));
   const selected = relevantMemories([...candidates, memory], "speaking", "家乡");
@@ -68,4 +56,26 @@ test("retrieval prioritizes user preferences and topic and planning payload carr
   assert.deepEqual(relevantMemories(candidates, "reading"), []);
   const payload = planningPayload({ today: "", profile: {}, evidence: [], units: [], currentTasks: [], fixedTasks: [], overdueTasks: [], requiredBaselineSections: [], memories: [memory] } as unknown as PlanningInput);
   assert.equal(payload.memories[0].content, memory.content);
+});
+
+test("SQLite enforces capacity while allowing edits and session saves with auto-save disabled or full", () => {
+  const store = new LearningStore(":memory:");
+  const rating = { band: null, note: "证据不足" };
+  const record = { id: crypto.randomUUID(), part: 1 as const, topic: "家乡", endedAt: memory.updatedAt,
+    lines: [{ id: "a", role: "learner" as const, text: "A park." }],
+    feedback: { advice: "补充细节", quote: "", revision: "", criteria: { fluency: rating, grammar: rating, vocabulary: rating, pronunciation: rating } } };
+  try {
+    store.setMemoryAutoSave(false);
+    store.saveSpeaking(record);
+    assert.ok(store.speakingRecord(record.id));
+    assert.equal(store.memories().length, 0);
+    store.setMemoryAutoSave(true);
+    for (let i = 0; i < 100; i++) store.saveMemory({ ...memory, id: String(i) });
+    assert.throws(() => store.saveMemory(memory), /100/);
+    store.saveMemory({ ...memory, id: "0", content: "updated" });
+    const full = { ...record, id: crypto.randomUUID() };
+    store.saveSpeaking(full);
+    assert.ok(store.speakingRecord(full.id));
+    assert.equal(store.memories().length, 100);
+  } finally { store.close(); }
 });

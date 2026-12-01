@@ -1,5 +1,7 @@
 import type { SpeakingRecord } from "./speaking.js";
 
+export const MEMORY_LIMIT = 100;
+
 export type MemoryScope = "all" | "reading" | "listening" | "speaking";
 export interface LearningMemory {
   id: string;
