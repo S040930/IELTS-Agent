@@ -66,7 +66,7 @@ IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
 
 ```sh
 npm install --prefix /tmp/ielts-pg-test pg@8.16.3 --no-audit --no-fund
-IELTS_TEST_POSTGRES_URL='postgresql://user:password@localhost:5432/test_db' \
+IELTS_TEST_POSTGRES_URL='postgresql://user:YOUR_PASSWORD@localhost:5432/test_db' \
 IELTS_TEST_PG_DRIVER=/tmp/ielts-pg-test/node_modules/pg/esm/index.mjs \
 node --import tsx --test test/memory-postgres.test.ts
 ```
