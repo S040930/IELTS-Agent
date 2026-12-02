@@ -395,6 +395,8 @@ export const zh = {
   "speaking.error.unsupported": "请用支持 WebRTC 的浏览器，通过 HTTPS 或 localhost 打开口语练习。",
   "speaking.error.connectTimeout": "连接超时，请检查网络与麦克风权限后重试。",
   "speaking.error.disconnected": "通话连接中断。",
+  "speaking.error.iceUnavailable": "浏览器没有生成可用的 WebRTC 网络候选。请关闭拦截 WebRTC 的扩展、代理或 VPN 后重试。",
+  "speaking.error.iceFailed": "语音媒体通道未能连通。请确认网络允许 UDP，并关闭代理、VPN 或拦截 WebRTC 的扩展后重试。",
   "speaking.error.cancelled": "连接已取消。",
   "speaking.error.startFailed": "无法开始语音练习。",
   "speaking.error.micDenied": "麦克风权限被拒绝，请在浏览器中允许后重试。",

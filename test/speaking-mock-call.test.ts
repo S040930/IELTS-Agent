@@ -8,7 +8,7 @@ import { speakingBand, type SpeakingFeedback, type SpeakingMockSections } from "
 
 for (const outcome of ["completed", "review-disconnect", "interview-disconnect"] as const) {
   test(`continuous speaking mock, ${outcome}`, async t => {
-    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000_000 });
+    t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
     let voiceUntil = 0;
     let peer: Peer;
     let microphone: { enabled: boolean; stop(): void };
@@ -78,7 +78,7 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     class Peer {
       connectionState = "connected";
       iceGatheringState = "complete";
-      localDescription = { sdp: "offer" };
+      localDescription = { sdp: "v=0\r\na=candidate:1 1 UDP 1 127.0.0.1 3478 typ host\r\n" };
       ondatachannel?: (event: { channel: Channel }) => void;
       onconnectionstatechange?: () => void;
       ontrack?: (event: { track: unknown }) => void;
@@ -155,7 +155,8 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     answer(spoken);
     if (outcome === "interview-disconnect") {
       peer!.disconnect();
-      assert.equal(result.length, 1);
+      // A brief disconnected state is recoverable; the call ends after the grace period.
+      until(() => result.length === 1, 6_000);
       assert.equal(result[0].sections, null);
       assert.ok(result[0].reason);
       assert.equal(offer.mock.callCount(), 1);
@@ -216,7 +217,7 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     assert.equal(result.length, 0);
     assert.notEqual(stage?.status, "reviewing");
     until(() => stages.some(stage => stage.status === "reviewing"), 2500);
-    until(() => result.length === 1, 1500);
+    until(() => result.length === 1, 6_000);
     const [final] = result;
     assert.ok(final.sections);
     assert.equal(final.sections[2].title.en, final.sections[3].title.en);

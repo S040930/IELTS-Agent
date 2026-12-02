@@ -397,6 +397,8 @@ export const en: Record<MessageKey, Message> = {
   "speaking.error.unsupported": "Use a WebRTC-capable browser and open speaking practice over HTTPS or localhost.",
   "speaking.error.connectTimeout": "Connection timed out. Check your network and microphone permission, then try again.",
   "speaking.error.disconnected": "The call was disconnected.",
+  "speaking.error.iceUnavailable": "The browser produced no usable WebRTC network candidates. Turn off WebRTC-blocking extensions, proxies, or VPNs and try again.",
+  "speaking.error.iceFailed": "The voice media connection couldn't be established. Check that UDP is allowed and turn off proxies, VPNs, or WebRTC-blocking extensions.",
   "speaking.error.cancelled": "Connection cancelled.",
   "speaking.error.startFailed": "Couldn't start the voice session.",
   "speaking.error.micDenied": "Microphone access was denied. Allow it in your browser and try again.",

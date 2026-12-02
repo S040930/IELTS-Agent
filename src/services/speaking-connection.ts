@@ -37,6 +37,9 @@ export class SpeakingConnection {
   private callId?: string;
   private voice?: string;
   private ready = false;
+  private connected = false;
+  private failed = false;
+  private disconnectTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private events: ConnectionEvents) {}
 
@@ -53,30 +56,87 @@ export class SpeakingConnection {
     };
     peer.ondatachannel = ({ channel }) => this.bind(channel);
     this.bind(peer.createDataChannel("oai-events"));
-    peer.onconnectionstatechange = () => {
-      if (this.closed) return;
-      if (["disconnected", "failed", "closed"].includes(peer.connectionState)) this.events.failed(t("speaking.error.disconnected"));
-      else this.initialize();
+    peer.onconnectionstatechange = () => this.connectionChanged(peer);
+    peer.oniceconnectionstatechange = () => {
+      if (!this.closed) console.info("[speaking] ice", peer.iceConnectionState);
     };
     await peer.setLocalDescription(await peer.createOffer());
-    if (peer.iceGatheringState !== "complete") {
-      await new Promise<void>((resolve, reject) => {
-        const cancel = () => reject(new Error(t("speaking.error.cancelled")));
-        if (this.closed) return cancel();
-        this.controller.signal.addEventListener("abort", cancel, { once: true });
-        peer.onicegatheringstatechange = () => {
-          if (peer.iceGatheringState !== "complete") return;
-          this.controller.signal.removeEventListener("abort", cancel);
-          peer.onicegatheringstatechange = null;
-          resolve();
-        };
-      });
-    }
+    await this.gatherIce(peer);
     if (this.closed) return;
-    const { answer, callId, voice } = await api.speakingOffer(peer.localDescription!.sdp, this.controller.signal);
+    const sdp = peer.localDescription?.sdp ?? "";
+    if (!sdp.includes("a=candidate:")) {
+      console.warn("[speaking] no local ICE candidates", { gathering: peer.iceGatheringState });
+      throw new Error(t("speaking.error.iceUnavailable"));
+    }
+    const { answer, callId, voice } = await api.speakingOffer(sdp, this.controller.signal);
     this.callId = callId ?? undefined;
     this.voice = voice ?? undefined;
     if (!this.closed) await peer.setRemoteDescription({ type: "answer", sdp: answer.trim().replace(/\r?\n/g, "\r\n") + "\r\n" });
+  }
+
+  private async gatherIce(peer: RTCPeerConnection) {
+    if (peer.iceGatheringState === "complete") return;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        peer.removeEventListener("icegatheringstatechange", check);
+        this.controller.signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      const check = () => { if (peer.iceGatheringState === "complete") finish(); };
+      const timer = setTimeout(() => {
+        console.warn("[speaking] ICE gathering timed out, using gathered candidates");
+        finish();
+      }, 10_000);
+      peer.addEventListener("icegatheringstatechange", check);
+      this.controller.signal.addEventListener("abort", finish, { once: true });
+      check();
+    });
+  }
+
+  private connectionChanged(peer: RTCPeerConnection) {
+    if (this.closed) return;
+    console.info("[speaking] connection", peer.connectionState);
+    if (peer.connectionState === "connected") {
+      this.connected = true;
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = undefined;
+      this.initialize();
+      return;
+    }
+    if (peer.connectionState === "failed" || peer.connectionState === "closed") {
+      this.fail(peer);
+      return;
+    }
+    if (peer.connectionState === "disconnected") {
+      // "disconnected" can recover on its own; give ICE a moment before ending the call.
+      if (this.disconnectTimer) return;
+      this.disconnectTimer = setTimeout(() => {
+        this.disconnectTimer = undefined;
+        if (!this.closed && peer.connectionState === "disconnected") this.fail(peer);
+      }, 5_000);
+      return;
+    }
+    this.initialize();
+  }
+
+  private fail(peer: RTCPeerConnection) {
+    if (this.failed || this.closed) return;
+    this.failed = true;
+    console.warn("[speaking] media connection failed", peer.connectionState, peer.iceConnectionState);
+    try {
+      void peer.getStats().then((stats) => {
+        const pairs: Record<string, unknown>[] = [];
+        stats.forEach((entry) => {
+          if (entry.type === "candidate-pair") pairs.push({
+            state: entry.state, nominated: entry.nominated, requestsSent: entry.requestsSent,
+            responsesReceived: entry.responsesReceived, bytesSent: entry.bytesSent, bytesReceived: entry.bytesReceived,
+          });
+        });
+        console.warn("[speaking] ICE diagnostics", { connection: peer.connectionState, ice: peer.iceConnectionState, gathering: peer.iceGatheringState, pairs });
+      }).catch(() => undefined);
+    } catch { /* stats are diagnostic only */ }
+    this.events.failed(t(this.connected ? "speaking.error.disconnected" : "speaking.error.iceFailed"));
   }
 
   private bind(channel: RTCDataChannel) {
@@ -149,6 +209,8 @@ export class SpeakingConnection {
 
   close() {
     if (this.closed) return;
+    clearTimeout(this.disconnectTimer);
+    this.disconnectTimer = undefined;
     this.controller.abort();
     this.stopMicrophone();
     this.peer?.getReceivers().forEach(receiver => receiver.track?.stop());

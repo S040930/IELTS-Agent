@@ -53,7 +53,7 @@ IELTS_SPEAKING_MODEL=qwen3.8-omni-flash-realtime
 IELTS_SPEAKING_VOICE=Tina
 ```
 
-`IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名，并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。
+`IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名，并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。WebRTC 媒体走 UDP；如果浏览器安装了拦截 WebRTC 的扩展、开启了代理/VPN，或网络禁止 UDP，SDP 交换仍会成功，但 ICE 连通性检查会失败。请关闭相关扩展或代理后重试。
 
 接入协议和地域域名见[百炼 WebRTC 接入文档](https://help.aliyun.com/zh/model-studio/omni-realtime-webrtc-access)。
 

@@ -1,9 +1,10 @@
+.claude/
 .data/
+.vercel/
 .env
 .env.*
+*.pptx
+*.docx
+5_canvas_transparent.png
 node_modules/
 dist/
-coverage/
-*.log
-/.claude/worktrees/
-/.claude/ui-check/

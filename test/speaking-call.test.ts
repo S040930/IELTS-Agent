@@ -21,7 +21,7 @@ for (const contextFails of [false, true]) test(`context failure=${contextFails}:
   class Peer {
     connectionState = "connected";
     iceGatheringState = "complete";
-    localDescription = { sdp: "offer" };
+    localDescription = { sdp: "v=0\r\na=candidate:1 1 UDP 1 127.0.0.1 3478 typ host\r\n" };
     ondatachannel?: (event: { channel: Channel }) => void;
     createDataChannel() { return local; }
     addTransceiver() { return { sender: { async replaceTrack() { attached = true; } } }; }
