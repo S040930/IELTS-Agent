@@ -1,3 +1,5 @@
+import { defaultSpeakingModel } from "./speaking.js";
+
 type JsonObject = Record<string, unknown>;
 
 function object(value: unknown): JsonObject {
@@ -8,56 +10,82 @@ function tokens(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10_000_000 ? value : null;
 }
 
-function rate(name: string): number | null {
-  const value = process.env[name]?.trim();
-  if (!value) return null;
-  const number = Number(value);
-  return Number.isFinite(number) && number >= 0 ? number : null;
-}
-
 export interface MeasuredUsage {
   input: number | null;
   output: number | null;
-  costUsd: number | null;
+  costCnyNanos: number | null;
+  inputAudio?: number | null;
+  outputAudio?: number | null;
 }
 
-export function textUsage(value: unknown): MeasuredUsage {
+const deepSeekModels = new Set(["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]);
+const deepSeekRateStart = Date.parse("2026-09-10T12:00:00+08:00");
+
+// Mainland holiday breaks from the State Council's 2026 and 2027 notices.
+// Weekend make-up workdays still use DeepSeek's off-peak rate.
+const chinaHolidays: Readonly<Record<number, readonly (readonly [string, string])[]>> = {
+  2026: [["09-25", "09-27"], ["10-01", "10-07"]],
+  2027: [["01-01", "01-03"], ["02-05", "02-13"], ["04-03", "04-05"],
+    ["05-01", "05-05"], ["06-09", "06-09"], ["09-15", "09-15"], ["10-01", "10-07"]],
+};
+
+function deepSeekRateMultiplier(timestamp: number): 1 | 2 | null {
+  if (!Number.isFinite(timestamp) || timestamp < deepSeekRateStart) return null;
+  const beijingTime = new Date(timestamp + 8 * 3_600_000);
+  if (!Number.isFinite(beijingTime.getTime())) return null;
+  const weekday = beijingTime.getUTCDay();
+  const hour = beijingTime.getUTCHours();
+  if (weekday === 0 || weekday === 6 || !(hour >= 9 && hour < 12 || hour >= 14 && hour < 18)) return 1;
+  const holidays = chinaHolidays[beijingTime.getUTCFullYear()];
+  if (!holidays) return null;
+  const date = beijingTime.toISOString().slice(5, 10);
+  return holidays.some(([start, end]) => start <= date && date <= end) ? 1 : 2;
+}
+
+export function textUsage(value: unknown, model: string, origin: string, timestamp: number): MeasuredUsage {
   const usage = object(value);
   const input = tokens(usage.prompt_tokens);
   const output = tokens(usage.completion_tokens);
-  const inputRate = rate("IELTS_AI_INPUT_USD_PER_MILLION");
-  const outputRate = rate("IELTS_AI_OUTPUT_USD_PER_MILLION");
-  if (input === null || output === null) return { input: null, output: null, costUsd: null };
-  if (inputRate === null || outputRate === null) return { input, output, costUsd: null };
-  const cached = Math.min(input, tokens(object(usage.prompt_tokens_details).cached_tokens) ?? 0);
-  const cachedRate = rate("IELTS_AI_CACHED_INPUT_USD_PER_MILLION") ?? inputRate;
-  const costUsd = ((input - cached) * inputRate + cached * cachedRate + output * outputRate) / 1_000_000;
-  return { input, output, costUsd: Number.isFinite(costUsd) ? costUsd : null };
+  if (input === null || output === null) return { input: null, output: null, costCnyNanos: null };
+  const measured = { input, output, costCnyNanos: null };
+  if (origin !== "https://api.deepseek.com" || !deepSeekModels.has(model)) return measured;
+
+  const hits = tokens(usage.prompt_cache_hit_tokens) ?? tokens(object(usage.prompt_tokens_details).cached_tokens);
+  const misses = tokens(usage.prompt_cache_miss_tokens);
+  const cached = hits ?? (misses === null ? (input === 0 ? 0 : null) : input - misses);
+  const multiplier = deepSeekRateMultiplier(timestamp);
+  if (cached === null || cached < 0 || cached > input || (misses !== null && cached + misses !== input) || multiplier === null) return measured;
+
+  // Yuan per million tokens converted to integer nanoyuan per token.
+  return { input, output, costCnyNanos: (cached * 20 + (input - cached) * 1_000 + output * 4_000) * multiplier };
 }
 
-const voicePrices = {
-  "cn-beijing": { inputText: 0.212, inputAudio: 0.848, outputText: 0.636, outputAudio: 1.696 },
-  "ap-southeast-1": { inputText: 0.23, inputAudio: 0.93, outputText: 0.70, outputAudio: 1.87 },
-};
+// Official CNY list rates, in nanoyuan per token.
+const voicePrices = new Map([
+  ["cn-beijing", { inputText: 1_500, inputAudio: 6_000, outputText: 4_500, outputAudio: 12_000 }],
+  ["ap-southeast-1", { inputText: 1_677, inputAudio: 6_781, outputText: 5_104, outputAudio: 13_636 }],
+]);
 
 function audioTokens(value: unknown, total: number): number | null {
-  if (total === 0) return 0;
   const details = object(value);
-  const text = tokens(details.text_tokens) ?? 0;
-  const audio = tokens(details.audio_tokens) ?? 0;
-  return text + audio === total ? audio : null;
+  const text = tokens(details.text_tokens ?? 0);
+  const audio = tokens(details.audio_tokens ?? 0);
+  return text !== null && audio !== null && text + audio === total ? audio : null;
 }
 
-export function voiceUsage(value: unknown, region: string): MeasuredUsage {
+export function voiceUsage(value: unknown, model: string, region: string): MeasuredUsage {
   const usage = object(value);
   const input = tokens(usage.input_tokens);
   const output = tokens(usage.output_tokens);
-  if (input === null || output === null) return { input: null, output: null, costUsd: null };
+  if (input === null || output === null) return { input: null, output: null, costCnyNanos: null };
+
   const inputAudio = audioTokens(usage.input_tokens_details, input);
   const outputAudio = audioTokens(usage.output_tokens_details, output);
-  const price = voicePrices[region as keyof typeof voicePrices];
-  if (!price || inputAudio === null || outputAudio === null) return { input, output, costUsd: null };
-  const costUsd = ((input - inputAudio) * price.inputText + inputAudio * price.inputAudio +
-    (output - outputAudio) * price.outputText + outputAudio * price.outputAudio) / 1_000_000;
-  return { input, output, costUsd };
+  const measured = { input, output, inputAudio, outputAudio, costCnyNanos: null };
+  const price = voicePrices.get(region.toLowerCase());
+  if (model !== defaultSpeakingModel || !price || inputAudio === null || outputAudio === null) return measured;
+
+  const costCnyNanos = (input - inputAudio) * price.inputText + inputAudio * price.inputAudio +
+    (output - outputAudio) * price.outputText + outputAudio * price.outputAudio;
+  return { ...measured, costCnyNanos };
 }

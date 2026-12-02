@@ -19,9 +19,12 @@ export interface ModelUsage {
   responses: number;
   inputTokens: number;
   outputTokens: number;
-  estimatedUsd: number | null;
+  costCny: number | null;
+  inputAudioTokens: number | null;
+  outputAudioTokens: number | null;
   missingUsage: number;
   missingPrice: number;
+  missingAudio: number;
 }
 
 export interface UsageSummary {

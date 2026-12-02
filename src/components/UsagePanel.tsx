@@ -3,11 +3,12 @@ import { localeTag, t, useI18n } from "../i18n/index.js";
 import { api } from "../services/api.js";
 import type { UsageSummary } from "../shared/accounts.js";
 
-const usdFormat = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 8 });
-
 export function UsagePanel() {
   const { locale } = useI18n();
   const tokenFormat = useMemo(() => new Intl.NumberFormat(localeTag(locale)), [locale]);
+  const cnyFormat = useMemo(() => new Intl.NumberFormat(localeTag(locale), {
+    style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 9,
+  }), [locale]);
   const [usage, setUsage] = useState<UsageSummary>();
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -46,10 +47,15 @@ export function UsagePanel() {
             <div><dt>{t("usage.inputTokens")}</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.inputTokens)}</dd></div>
             <div><dt>{t("usage.outputTokens")}</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.outputTokens)}</dd></div>
             <div><dt>{t("usage.totalTokens")}</dt><dd>{model.missingUsage === model.responses ? "—" : tokenFormat.format(model.inputTokens + model.outputTokens)}</dd></div>
-            <div><dt>{t("usage.estimatedCost")}</dt><dd>{model.estimatedUsd === null ? "—" : usdFormat.format(model.estimatedUsd)}</dd></div>
+            {category === "voice" && <>
+              <div><dt>{t("usage.inputAudioTokens")}</dt><dd>{model.inputAudioTokens === null ? "—" : tokenFormat.format(model.inputAudioTokens)}</dd></div>
+              <div><dt>{t("usage.outputAudioTokens")}</dt><dd>{model.outputAudioTokens === null ? "—" : tokenFormat.format(model.outputAudioTokens)}</dd></div>
+            </>}
+            <div><dt>{t("usage.listCost")}</dt><dd>{model.costCny === null ? "—" : cnyFormat.format(model.costCny)}</dd></div>
           </dl>
           {model.missingUsage > 0 && <p className="profile-note">{t("usage.missingUsage", { count: model.missingUsage })}</p>}
           {model.missingPrice > 0 && <p className="profile-note">{t("usage.missingPrice", { count: model.missingPrice })}</p>}
+          {model.missingAudio > 0 && <p className="profile-note">{t("usage.missingAudio", { count: model.missingAudio })}</p>}
         </div>) : <p className="profile-note">{t("usage.empty")}</p>}
         {category === "voice" && <>
           {usage.voiceCallsWithoutUsage > 0 && <p className="profile-note">{t("usage.voiceMissing", { count: usage.voiceCallsWithoutUsage })}</p>}

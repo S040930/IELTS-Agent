@@ -1,5 +1,5 @@
 import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
-import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, type Query } from "./accounts-store.js";
+import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, migrateUsageCosts, type Query } from "./accounts-store.js";
 import type { SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
 import { randomUUID } from "node:crypto";
 import type { Client } from "@neondatabase/serverless";
@@ -204,6 +204,10 @@ export class PostgresLearningStore implements LearningRepository {
         await migrateAccountEmails(query, "postgres");
         await initializeAccountAvatars(query);
         await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (2)");
+      }
+      if (!await this.one("SELECT version FROM ielts_schema_version WHERE version=3")) {
+        await migrateUsageCosts(query, "postgres");
+        await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (3)");
       }
       await this.client.query("CREATE TABLE IF NOT EXISTS memory_settings (user_id TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL)");
       await this.client.query(`CREATE TABLE IF NOT EXISTS learning_memories (
