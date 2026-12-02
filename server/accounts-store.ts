@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Account, ModelUsage, UsageSummary } from "../src/shared/accounts.js";
+import type { MeasuredUsage } from "./services/model-usage.js";
 
 type Row = Record<string, unknown>;
 export type Query = (sql: string, values?: SQLInputValue[]) => Promise<Row[]>;
@@ -49,6 +50,16 @@ export async function migrateAccountEmails(query: Query, dialect: "sqlite" | "po
   // Earlier registrations stored the email in the username column.
   await query("UPDATE ielts_accounts SET email=username WHERE email IS NULL AND username LIKE '%@%'");
   await query("CREATE UNIQUE INDEX IF NOT EXISTS ielts_accounts_email ON ielts_accounts(email)");
+}
+
+export async function migrateUsageCosts(query: Query, dialect: "sqlite" | "postgres"): Promise<void> {
+  const columns = dialect === "sqlite" ? await query("PRAGMA table_info(ielts_usage_events)") : [];
+  for (const [name, type] of [
+    ["cost_cny_nanos", "BIGINT"], ["input_audio_tokens", "INTEGER"], ["output_audio_tokens", "INTEGER"],
+  ]) {
+    if (dialect === "postgres") await query(`ALTER TABLE ielts_usage_events ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+    else if (!columns.some((column) => column.name === name)) await query(`ALTER TABLE ielts_usage_events ADD COLUMN ${name} ${type}`);
+  }
 }
 
 export async function initializeAccountAvatars(query: Query): Promise<void> {
@@ -135,16 +146,21 @@ export class AccountsStore {
   }
 
   async recordUsage(userId: string, eventId: string, category: ModelUsage["category"], model: string,
-    input: number | null, output: number | null, costUsd: number | null, callId: string | null = null): Promise<void> {
-    await this.query(`INSERT INTO ielts_usage_events (user_id, event_id, category, model, input_tokens, output_tokens, cost_usd, call_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id, event_id) DO NOTHING`,
-    [userId, eventId, category, model, input, output, costUsd, callId]);
+    usage: MeasuredUsage, callId: string | null = null): Promise<void> {
+    await this.query(`INSERT INTO ielts_usage_events (user_id, event_id, category, model, input_tokens, output_tokens,
+      cost_cny_nanos, input_audio_tokens, output_audio_tokens, call_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id, event_id) DO NOTHING`,
+    [userId, eventId, category, model, usage.input, usage.output, usage.costCnyNanos,
+      usage.inputAudio ?? null, usage.outputAudio ?? null, callId]);
   }
 
   async usage(userId: string): Promise<UsageSummary> {
     const groups = await this.query(`SELECT category, model, COUNT(*) AS responses,
-      SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_usd) AS estimated_usd,
-      COUNT(*) - COUNT(input_tokens) AS missing_usage, COUNT(input_tokens) - COUNT(cost_usd) AS missing_price
+      SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_cny_nanos) AS cost_cny_nanos,
+      SUM(input_audio_tokens) AS input_audio_tokens, SUM(output_audio_tokens) AS output_audio_tokens,
+      COUNT(*) - COUNT(input_tokens) AS missing_usage, COUNT(input_tokens) - COUNT(cost_cny_nanos) AS missing_price,
+      COUNT(CASE WHEN category='voice' AND input_tokens IS NOT NULL
+        AND (input_audio_tokens IS NULL OR output_audio_tokens IS NULL) THEN 1 END) AS missing_audio
       FROM ielts_usage_events WHERE user_id=$1 GROUP BY category, model ORDER BY category, model`, [userId]);
     const [calls] = await this.query(`SELECT COUNT(*) AS missing FROM ielts_voice_calls c WHERE c.user_id=$1 AND NOT EXISTS (
       SELECT 1 FROM ielts_usage_events e WHERE e.call_id=c.id AND e.user_id=c.user_id AND e.input_tokens IS NOT NULL)`, [userId]);
@@ -152,8 +168,10 @@ export class AccountsStore {
       models: groups.map((row) => ({
         category: row.category as ModelUsage["category"], model: String(row.model), responses: Number(row.responses),
         inputTokens: Number(row.input_tokens ?? 0), outputTokens: Number(row.output_tokens ?? 0),
-        estimatedUsd: row.estimated_usd === null ? null : Number(row.estimated_usd),
-        missingUsage: Number(row.missing_usage), missingPrice: Number(row.missing_price),
+        costCny: row.cost_cny_nanos === null ? null : Number(row.cost_cny_nanos) / 1_000_000_000,
+        inputAudioTokens: row.input_audio_tokens === null ? null : Number(row.input_audio_tokens),
+        outputAudioTokens: row.output_audio_tokens === null ? null : Number(row.output_audio_tokens),
+        missingUsage: Number(row.missing_usage), missingPrice: Number(row.missing_price), missingAudio: Number(row.missing_audio),
       })),
       voiceCallsWithoutUsage: Number(calls?.missing ?? 0),
     };

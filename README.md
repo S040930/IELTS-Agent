@@ -7,7 +7,7 @@
 - Node.js 22.13 或更新版本；macOS、Windows 或 Linux。
 - `npm ci` 后运行 `npm run dev`。
 - 浏览器打开 http://127.0.0.1:5173。注册时填写用户名、邮箱和密码，登录时可输入用户名或邮箱。账号和模型用量保存在 `.data/accounts.sqlite`，学习记录保存在 `.data/users/`。
-- 如需启用文本 AI，请创建 `.env` 并设置 `IELTS_AI_BASE_URL`、`IELTS_AI_MODEL` 和 `IELTS_AI_API_KEY`。
+- 如需启用文本 AI，请在 `.env` 中设置 `IELTS_AI_BASE_URL=https://api.deepseek.com`、`IELTS_AI_MODEL=deepseek-flash` 和 `IELTS_AI_API_KEY`。
 
 注册时会校验邮箱格式，已有个人账号继续使用原来的登录方式。旧版 `.data/learning.sqlite` 的共享档案不会被自动归入新账号。
 
@@ -15,11 +15,11 @@
 
 ## AI 用量与费用
 
-登录后打开「设置 → AI 用量与费用」，按模型查看当前账号的累计输入 tokens、输出 tokens 和美元估算费用。
+登录后打开「设置 → AI 用量与费用」，分开查看当前账号的文本和语音模型用量。费用使用供应商返回的 tokens 按官方人民币单价计算。免费额度、折扣、套餐和单独计费项目以供应商账单为准。
 
-- 文本模型统计每日计划和 AI 导师的请求。按当前文本供应商的实际单价设置 `IELTS_AI_INPUT_USD_PER_MILLION` 和 `IELTS_AI_OUTPUT_USD_PER_MILLION`，单位为美元／百万 tokens。可选填 `IELTS_AI_CACHED_INPUT_USD_PER_MILLION`，否则缓存输入使用普通输入费率。明确免费的模型可填写 `0`。缺少费率时仍保留 tokens。
-- 实时口语按 WebRTC `response.done` 事件和百炼北京／新加坡的公开费率估算。浏览器转报所接收的模型事件，断线时可能缺少部分事件。供应商折扣、套餐和单独计费项目以服务商账单为准。[百炼实时模型定价](https://www.alibabacloud.com/help/en/model-studio/qwen3-8-omni-flash-realtime)
-- 已记录费用使用调用时的费率。早于此版本的调用没有可分配给个人账号的用量记录。
+- 每日计划和 AI 导师读取 DeepSeek 响应的输入、输出和缓存用量。官方 DeepSeek V4.1 Flash 按响应中的创建时间选择费率，时间字段缺失时使用服务器发起请求的时间。北京时间周一至周五（法定节假日除外）09:00–12:00、14:00–18:00 为高峰，其余时间为空闲。节假日表覆盖该费率生效后的 2026 年和 2027 年；后续年份需按公布的日历更新，遇到无法确定节假日的峰时窗口只记录 tokens。[DeepSeek 官方定价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+- 实时口语读取百炼 WebRTC `response.done` 的音频输入、音频输出和文本用量。按 `qwen3.8-omni-flash-realtime` 北京或新加坡费率计算，同一语音调用的计费文本归入语音费用。浏览器转报事件，连接中断时可能漏记。[百炼官方定价](https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash-realtime)
+- 已有历史 tokens 继续保留。旧美元金额、缺少必要用量字段或适用费率的记录均不计入人民币累计金额。
 
 ## Vercel 云端部署
 
@@ -48,12 +48,12 @@
 ```dotenv
 DASHSCOPE_API_KEY=你的百炼密钥
 IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
-# 上海地域使用 你的业务空间ID.cn-shanghai.maas.aliyuncs.com
+# 新加坡地域使用 你的业务空间ID.ap-southeast-1.maas.aliyuncs.com
 IELTS_SPEAKING_MODEL=qwen3.8-omni-flash-realtime
 IELTS_SPEAKING_VOICE=Tina
 ```
 
-`IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名（北京、上海或新加坡），并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。
+`IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名，并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。
 
 接入协议和地域域名见[百炼 WebRTC 接入文档](https://help.aliyun.com/zh/model-studio/omni-realtime-webrtc-access)。
 

@@ -155,7 +155,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
   }
   const user = options.user;
   const ai = options.aiClient ?? new AiClient(user && (async (model, usage) => {
-    await user.accounts.recordUsage(user.account.id, randomUUID(), "text", model, usage.input, usage.output, usage.costUsd);
+    await user.accounts.recordUsage(user.account.id, randomUUID(), "text", model, usage);
   }));
   const coach = new CoachService(store, registry, () => packagedActivities, ai);
   const planner = new AiPlanner(ai);
@@ -350,9 +350,8 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       const body = await readJson(req, 12_000);
       const responseId = requiredString(body, "responseId", 128);
       if (!/^[a-zA-Z0-9_-]+$/.test(responseId)) throw new HttpError("口语响应编号无效。");
-      const usage = voiceUsage(body.usage, call.region);
-      await user.accounts.recordUsage(user.account.id, callId + ":" + responseId, "voice", call.model,
-        usage.input, usage.output, usage.costUsd, callId);
+      const usage = voiceUsage(body.usage, call.model, call.region);
+      await user.accounts.recordUsage(user.account.id, callId + ":" + responseId, "voice", call.model, usage, callId);
       sendJson(res, 200, { ok: true });
       return;
     }

@@ -21,16 +21,13 @@
    |---|---|
    | `DATABASE_URL` | Neon Postgres 连接字符串 |
    | `BLOB_READ_WRITE_TOKEN` | 私有 Blob 读写令牌 |
-   | `IELTS_AI_BASE_URL` | AI API 根地址，例如 `https://host/v1` |
-   | `IELTS_AI_MODEL` | 规划与导师使用的模型名称 |
-   | `IELTS_AI_API_KEY` | AI 服务密钥 |
-   | `IELTS_AI_INPUT_USD_PER_MILLION` | 文本模型输入单价，可选 |
-   | `IELTS_AI_OUTPUT_USD_PER_MILLION` | 文本模型输出单价，可选 |
-   | `IELTS_AI_CACHED_INPUT_USD_PER_MILLION` | 文本模型缓存输入单价，可选 |
+   | `IELTS_AI_BASE_URL` | DeepSeek 官方 API 根地址 `https://api.deepseek.com` |
+   | `IELTS_AI_MODEL` | 规划与导师使用的模型 `deepseek-flash` |
+   | `IELTS_AI_API_KEY` | DeepSeek API 密钥 |
    | `DASHSCOPE_API_KEY` | 百炼实时口语密钥，可选 |
    | `IELTS_REALTIME_HOST` | 百炼北京或新加坡业务空间域名，可选 |
 
-   三个文本费率变量的单位均为美元／百万 tokens。所有变量只由 Node Function 读取。
+   所有变量只由 Node Function 读取。两个模型的人民币费率规则见 [AI 用量与费用](../README.md#ai-用量与费用)。旧版美元费率变量无需配置。
 
 5. 本地完成 Vercel 项目关联后，按需把可读取的项目环境变量下载到未跟踪的文件，避免覆盖已有本机 AI 配置：
 

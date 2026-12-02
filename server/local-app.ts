@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { AccountsStore, initializeAccountAvatars, initializeAccounts, migrateAccountEmails, sqliteQuery } from "./accounts-store.js";
+import { AccountsStore, initializeAccountAvatars, initializeAccounts, migrateAccountEmails, migrateUsageCosts, sqliteQuery } from "./accounts-store.js";
 import { createApp, type ServerOptions } from "./index.js";
 
 export async function createLocalApp(options: Pick<ServerOptions, "dataDirectory" | "production" | "activities"> = {}) {
@@ -16,6 +16,7 @@ export async function createLocalApp(options: Pick<ServerOptions, "dataDirectory
       await initializeAccounts(query);
       await migrateAccountEmails(query, "sqlite");
       await initializeAccountAvatars(query);
+      await migrateUsageCosts(query, "sqlite");
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { initializeAccounts, sqliteQuery } from "../server/accounts-store.js";
 import { createLocalApp } from "../server/local-app.js";
 import { accountAvatarPath, type Account, type UsageSummary } from "../src/shared/accounts.js";
 
@@ -18,25 +19,28 @@ test("local accounts isolate profiles, learning history and model usage", async 
   const digest = scryptSync(password, salt, 64, { N: 32_768, maxmem: 64 * 1024 * 1024 }).toString("hex");
   const database = new DatabaseSync(join(directory, "accounts.sqlite"));
   try {
-    database.exec("CREATE TABLE ielts_accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL)");
+    await initializeAccounts(sqliteQuery(database));
     const insert = database.prepare("INSERT INTO ielts_accounts (id, username, password_hash) VALUES (?, ?, ?)");
     for (const account of [legacyAccount, legacyEmailAccount]) insert.run(account.id, account.username, salt + ":" + digest);
+    database.prepare(`INSERT INTO ielts_usage_events (user_id, event_id, category, model, input_tokens, output_tokens, cost_usd)
+      VALUES (?, 'legacy-event', 'text', 'deepseek-flash', 75, 25, 0.123)`).run(legacyAccount.id);
   } finally { database.close(); }
   const originalEnv = { ...process.env };
   const offer = "v=0\r\nm=audio 9 RTP/AVP 0\r\n";
   Object.assign(process.env, {
-    IELTS_AI_BASE_URL: "https://text.example.test/v1", IELTS_AI_MODEL: "test-text", IELTS_AI_API_KEY: "test",
-    IELTS_AI_INPUT_USD_PER_MILLION: "2", IELTS_AI_OUTPUT_USD_PER_MILLION: "4", IELTS_AI_CACHED_INPUT_USD_PER_MILLION: "1",
+    IELTS_AI_BASE_URL: "https://api.deepseek.com", IELTS_AI_MODEL: "deepseek-v4-flash", IELTS_AI_API_KEY: "test",
     IELTS_REALTIME_HOST: "workspace.cn-beijing.maas.aliyuncs.com", DASHSCOPE_API_KEY: "test",
+    IELTS_SPEAKING_MODEL: "qwen3.8-omni-flash-realtime",
   });
   let textRequests = 0;
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     if (url.hostname.endsWith(".maas.aliyuncs.com")) return new Response(offer);
-    assert.equal(url.href, "https://text.example.test/v1/chat/completions");
+    assert.equal(url.href, "https://api.deepseek.com/chat/completions");
     textRequests++;
     return Response.json({
       choices: [{ message: { content: "Look for evidence in paragraph C." } }],
-      usage: { prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 20 } },
+      model: "deepseek-flash", created: Date.parse("2026-12-02T09:00:00+08:00") / 1_000,
+      usage: { prompt_tokens: 120, completion_tokens: 30, prompt_cache_hit_tokens: 20, prompt_cache_miss_tokens: 100 },
     });
   });
 
@@ -134,6 +138,11 @@ test("local accounts isolate profiles, learning history and model usage", async 
   const legacyLogin = await request("/api/auth/login", undefined, "POST", { identifier: " Legacy-Learner ", password });
   assert.equal(legacyLogin.status, 200);
   assert.deepEqual(legacyLogin.body.account, legacyAccount);
+  const legacyUsage = await request("/api/usage", { account: legacyAccount, cookie: legacyLogin.headers.get("set-cookie")!.split(";")[0]! });
+  assert.deepEqual(legacyUsage.body.models[0], {
+    category: "text", model: "deepseek-flash", responses: 1, inputTokens: 75, outputTokens: 25, costCny: null,
+    inputAudioTokens: null, outputAudioTokens: null, missingUsage: 0, missingPrice: 1, missingAudio: 0,
+  });
   const oldClient = await request("/api/auth/login", undefined, "POST", { username: legacyAccount.username, password });
   assert.equal(oldClient.status, 200);
   assert.deepEqual(oldClient.body.account, legacyAccount);
@@ -249,12 +258,12 @@ test("local accounts isolate profiles, learning history and model usage", async 
   const usage = (await request("/api/usage", a)).body as UsageSummary;
   assert.equal(usage.voiceCallsWithoutUsage, 0);
   assert.deepEqual(usage.models[0], {
-    category: "text", model: "test-text", responses: 1, inputTokens: 120, outputTokens: 30,
-    estimatedUsd: 0.00034, missingUsage: 0, missingPrice: 0,
+    category: "text", model: "deepseek-flash", responses: 1, inputTokens: 120, outputTokens: 30,
+    costCny: 0.0004408, inputAudioTokens: null, outputAudioTokens: null, missingUsage: 0, missingPrice: 0, missingAudio: 0,
   });
   assert.deepEqual(usage.models[1], {
     category: "voice", model: "qwen3.8-omni-flash-realtime", responses: 2, inputTokens: 120, outputTokens: 80,
-    estimatedUsd: (20 * 0.212 + 100 * 0.848 + 30 * 0.636 + 50 * 1.696) / 1_000_000, missingUsage: 1, missingPrice: 0,
+    costCny: 0.001365, inputAudioTokens: 100, outputAudioTokens: 50, missingUsage: 1, missingPrice: 0, missingAudio: 0,
   });
   assert.deepEqual((await request("/api/usage", b)).body, { models: [], voiceCallsWithoutUsage: 0 });
   assert.equal((await request("/api/auth/logout", a, "POST", {}, { "sec-fetch-site": "same-site" })).status, 403);

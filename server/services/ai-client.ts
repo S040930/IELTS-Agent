@@ -25,6 +25,7 @@ export class AiClient {
     const url = new URL(endpoint);
     if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") throw new Error("AI 服务地址需要使用 HTTPS");
     const model = process.env.IELTS_AI_MODEL!;
+    const requestedAt = Date.now();
     let response: Response;
     try {
       response = await fetch(url, {
@@ -67,19 +68,23 @@ export class AiClient {
       }
       throw new Error(`AI 服务返回 ${response.status}${detail ? `：${detail}` : ""}`);
     }
-    const body: unknown = await response.json().catch(() => null);
+    const body = await response.json().catch(() => null) as {
+      model?: unknown; created?: unknown; usage?: unknown; choices?: Array<{ message?: { content?: unknown } }>;
+    } | null;
     if (this.recordUsage) {
-      const usage = body && typeof body === "object" && "usage" in body ? body.usage : undefined;
+      const actualModel = typeof body?.model === "string" && body.model ? body.model : model;
+      const timestamp = typeof body?.created === "number" && Number.isSafeInteger(body.created) && body.created > 0
+        ? body.created * 1_000 : requestedAt;
+      const origin = response.url ? new URL(response.url).origin : url.origin;
       try {
-        await this.recordUsage(model, textUsage(usage));
+        await this.recordUsage(actualModel, textUsage(body?.usage, actualModel, origin, timestamp));
       } catch (error) {
         // Usage accounting is best-effort: never discard a model reply because the ledger write failed.
         console.error("[ai-usage] failed to record text usage:", error instanceof Error ? error.message : String(error));
       }
     }
     if (!body || typeof body !== "object") throw new Error("AI 服务返回了无法识别的内容");
-    const choices = (body as { choices?: Array<{ message?: { content?: unknown } }> }).choices;
-    const content = choices?.[0]?.message?.content;
+    const content = body.choices?.[0]?.message?.content;
     if (typeof content !== "string" || !content.trim()) throw new Error("AI 服务没有返回文字回复");
     return content.trim().slice(0, 20_000);
   }
