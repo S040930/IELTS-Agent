@@ -47,22 +47,39 @@ export function bankTopics(bank: SpeakingTopicBank, part: SpeakingPart): Speakin
   return bank.cards.map(({ id, title, discussion: [prompt, ...followUps] }) => ({ id, title, prompt, followUps }));
 }
 
-export type SpeakingMockPaper = Record<SpeakingPart, SpeakingBankTopic>;
+export interface SpeakingMockSegment {
+  readonly title: SpeakingTopicTitle;
+  readonly questions: readonly string[];
+}
+
+interface SpeakingMockTopic extends SpeakingBankTopic {
+  readonly segments?: readonly SpeakingMockSegment[];
+}
+
+export type SpeakingMockPaper = Record<SpeakingPart, SpeakingMockTopic>;
+
+// The real interview opens Part 1 with where the candidate lives, studies or works.
+const openingTopics = new Set(["p1-work-study", "p1-home", "p1-hometown"]);
 
 export function drawSpeakingMock(bank: SpeakingTopicBank, random = Math.random): SpeakingMockPaper {
-  const groups = bank.part1;
-  const firstIndex = Math.floor(random() * groups.length);
-  const otherIndex = Math.floor(random() * (groups.length - 1));
-  const first = groups[firstIndex];
-  const second = groups[otherIndex < firstIndex ? otherIndex : otherIndex + 1];
-  const [prompt, ...followUps] = first.questions;
+  const pool = [...bank.part1];
+  const opening = pool.filter(group => openingTopics.has(group.id));
+  const first = opening.length
+    ? opening[Math.floor(random() * opening.length)]
+    : pool[Math.floor(random() * pool.length)];
+  const remaining = pool.filter(group => group.id !== first.id);
+  const pick = () => remaining.splice(Math.floor(random() * remaining.length), 1)[0];
+  const chosen = [first, pick(), pick()];
+  const segments = chosen.map(group => ({ title: group.title, questions: group.questions }));
+  const questions = segments.flatMap(segment => segment.questions);
   const cardIndex = Math.floor(random() * bank.cards.length);
   return {
     1: {
-      id: first.id + "+" + second.id,
-      title: { zh: first.title.zh + " / " + second.title.zh, en: first.title.en + " / " + second.title.en },
-      prompt,
-      followUps: [...followUps, ...second.questions],
+      id: chosen.map(group => group.id).join("+"),
+      title: { zh: chosen.map(group => group.title.zh).join(" / "), en: chosen.map(group => group.title.en).join(" / ") },
+      prompt: questions[0],
+      followUps: questions.slice(1),
+      segments,
     },
     2: bankTopics(bank, 2)[cardIndex],
     3: bankTopics(bank, 3)[cardIndex],

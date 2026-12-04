@@ -6,7 +6,7 @@ import { SpeakingMockCall, type MockStage } from "../src/services/speaking-mock-
 import { drawSpeakingMock } from "../src/services/speaking-topics.js";
 import { speakingBand, type SpeakingFeedback, type SpeakingMockSections } from "../src/shared/speaking.js";
 
-for (const outcome of ["completed", "review-disconnect", "interview-disconnect"] as const) {
+for (const outcome of ["completed", "early-long-turn", "review-disconnect", "interview-disconnect"] as const) {
   test(`continuous speaking mock, ${outcome}`, async t => {
     t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
     let voiceUntil = 0;
@@ -16,9 +16,11 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     let lastInstruction = "";
     let closing = false;
     let sequence = 0;
+    let hasInput = false;
     const stops: string[] = [];
     const instructions: string[] = [];
     const stages: MockStage[] = [];
+    const stageTimes: Array<{ stage: MockStage; time: number }> = [];
     const requests: string[] = [];
     const paper = drawSpeakingMock(speakingBank, () => 0);
     const spoken = "It gives me a good reason to get outdoors.";
@@ -47,8 +49,13 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
       onmessage?: (event: { data: string }) => void;
       emit(type: string, props = {}) { this.onmessage?.({ data: JSON.stringify({ type, ...props }) }); }
       send(raw: string) {
-        const { type, session } = JSON.parse(raw);
+        const { type, session, item, response } = JSON.parse(raw);
         requests.push(type);
+        if (type === "conversation.item.create") {
+          assert.equal(item.role, "user");
+          assert.ok(item.content[0].text);
+          hasInput = true;
+        }
         if (type === "session.update") {
           lastInstruction = session.instructions;
           instructions.push(lastInstruction);
@@ -56,6 +63,8 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
           this.emit("session.updated");
         }
         if (type !== "response.create") return;
+        assert.equal(hasInput, true, "The opening response must have input or conversation history");
+        assert.equal(response?.instructions, lastInstruction, "Each response must carry the current turn instructions");
         const id = "response-" + ++sequence;
         this.emit("response.created", { response: { id } });
         if (lastInstruction.includes("Assess all three parts")) {
@@ -65,9 +74,10 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
           }
           this.emit("response.text.done", { response_id: id, text: JSON.stringify(reviewPayload) });
         } else {
-          voiceUntil = Date.now() + 720;
+          // The Part 2 instructions take longer than a short question when spoken aloud.
+          voiceUntil = Date.now() + (lastInstruction.includes("Announce Part 2") ? 20_000 : 720);
           closing ||= lastInstruction.includes("the end of the speaking test");
-          this.emit("response.audio_transcript.done", { response_id: id, item_id: id, transcript: lastInstruction.includes("practice name only") ? "What should I call you?" : "An examiner prompt." });
+          this.emit("response.audio_transcript.done", { response_id: id, item_id: id, transcript: lastInstruction.includes("full name") ? "Could you tell me your full name, please?" : "An examiner prompt." });
         }
         // Generation completes immediately in the mock, before the audio has drained.
         this.emit("response.done", { response: { id, status: "completed" } });
@@ -117,7 +127,7 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     } });
     const offer = t.mock.method(api, "speakingOffer", async () => ({ answer: "answer", callId: null, voice: null }));
     const call = new SpeakingMockCall(paper, {
-      stage(value) { stage = value; stages.push(value); },
+      stage(value) { stage = value; stages.push(value); stageTimes.push({ stage: value, time: Date.now() }); },
       finished(sections, finalFeedback, reason) { result.push({ sections, feedback: finalFeedback, reason }); },
     });
     t.after(() => {
@@ -145,13 +155,19 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
       return item_id;
     }
 
+    const examBegan = Date.now();
     await call.start();
     t.mock.timers.tick(60);
     assert.equal(stage?.status, "examiner");
     assert.equal(microphone!.enabled, false);
-    until(() => stage?.status === "answer", 1500);
-    const alias = answer("Call me Test Alias.");
-    until(() => lastInstruction.includes(paper[1].prompt) && stage?.status === "answer", 2500);
+    until(() => lastInstruction.includes("full name") && stage?.status === "answer", 2500);
+    const alias = answer("My full name is Test Alias.");
+    until(() => lastInstruction.includes("identification check is simulated"), 5000);
+    until(() => lastInstruction.includes(paper[1].prompt) && stage?.status === "answer", 5000);
+    assert.ok(lastInstruction.includes("first part of the test"));
+    assert.ok(lastInstruction.includes(paper[1].segments![0].title.en));
+    assert.ok(instructions.findIndex(value => value.includes("full name")) < instructions.findIndex(value => value.includes("identification check is simulated")));
+    assert.ok(instructions.findIndex(value => value.includes("identification check is simulated")) < instructions.findIndex(value => value.includes(paper[1].prompt)));
     answer(spoken);
     if (outcome === "interview-disconnect") {
       peer!.disconnect();
@@ -170,7 +186,11 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
       answer(spoken);
       until(() => stage?.status !== "answer", 2500);
     }
-    until(() => stage?.status === "preparing", 2500);
+    assert.ok(instructions.some(value => value.includes("Now, I'd like to ask you about")));
+    assert.ok(instructions.some(value => value.includes("let's move on to")));
+    const part1Duration = stageTimes.find(value => value.stage.part === 2)!.time - examBegan;
+    assert.ok(part1Duration >= 240_000 && part1Duration <= 300_000, `Part 1 lasted ${part1Duration}ms`);
+    until(() => stage?.status === "preparing", 23_000);
     assert.equal(stage?.cardVisible, true);
     assert.equal(microphone!.enabled, false);
     const preparationBegan = Date.now();
@@ -181,19 +201,27 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     assert.equal(microphone!.enabled, true);
     const talkBegan = Date.now();
     const responseCount = requests.filter(type => type === "response.create").length;
-    answer("This is the first example from my long turn.");
-    while (Date.now() - talkBegan < 50_000) t.mock.timers.tick(60);
-    answer("This is another example, after a long pause.");
-    while (Date.now() - talkBegan < 55_000) t.mock.timers.tick(60);
-    assert.equal(requests.filter(type => type === "response.create").length, responseCount);
-    const longAnswer = "learner-" + ++sequence;
-    channel.emit("input_audio_buffer.speech_started", { item_id: longAnswer });
-    while (Date.now() - talkBegan < 119_900) t.mock.timers.tick(60);
-    assert.equal(microphone!.enabled, true);
-    until(() => !microphone!.enabled, 400);
-    channel.emit("input_audio_buffer.speech_stopped", { item_id: longAnswer });
-    channel.emit("input_audio_buffer.committed", { item_id: longAnswer });
-    channel.emit("conversation.item.input_audio_transcription.completed", { item_id: longAnswer, transcript: "This is the final sentence at the time limit." });
+    let longAnswer: string;
+    if (outcome === "early-long-turn") {
+      longAnswer = answer("This is my example, and that's all.");
+      until(() => lastInstruction.includes("Can you tell me anything more about that?"), 2500);
+      until(() => stage?.status === "longTurn" && microphone!.enabled, 2500);
+      answer("I've finished.");
+    } else {
+      answer("This is the first example from my long turn.");
+      while (Date.now() - talkBegan < 10_000) t.mock.timers.tick(60);
+      answer("This is another example, after a natural pause.");
+      while (Date.now() - talkBegan < 13_000) t.mock.timers.tick(60);
+      assert.equal(requests.filter(type => type === "response.create").length, responseCount);
+      longAnswer = "learner-" + ++sequence;
+      channel.emit("input_audio_buffer.speech_started", { item_id: longAnswer });
+      while (Date.now() - talkBegan < 119_900) t.mock.timers.tick(60);
+      assert.equal(microphone!.enabled, true);
+      until(() => !microphone!.enabled, 400);
+      channel.emit("input_audio_buffer.speech_stopped", { item_id: longAnswer });
+      channel.emit("input_audio_buffer.committed", { item_id: longAnswer });
+      channel.emit("conversation.item.input_audio_transcription.completed", { item_id: longAnswer, transcript: "This is the final sentence at the time limit." });
+    }
     until(() => stage?.part === 2 && stage.status === "answer", 2500);
     assert.equal(stage?.cardVisible, false);
     assert.match(lastInstruction, /close the long turn/);
@@ -222,14 +250,19 @@ for (const outcome of ["completed", "review-disconnect", "interview-disconnect"]
     assert.ok(final.sections);
     assert.equal(final.sections[2].title.en, final.sections[3].title.en);
     assert.ok(final.sections[2].lines.some(line => line.id === longAnswer));
-    assert.ok(!Object.values(final.sections).some(section => section.lines.some(line => line.id === alias || line.text.includes("What should I call you"))));
+    assert.ok(!Object.values(final.sections).some(section => section.lines.some(line => line.id === alias || line.text.includes("What would you like me to call you"))));
     assert.ok(!lastInstruction.includes("Call me Test Alias"));
     assert.ok(!lastInstruction.includes(JSON.stringify({ itemId: alias }).slice(1, -1)));
     assert.ok(lastInstruction.includes('"sampleId":"P3-1"'));
     assert.equal(requests.includes("input_audio_buffer.commit"), false);
     assert.equal(offer.mock.callCount(), 1);
     assert.deepEqual(stops, ["mic", "peer"]);
-    if (outcome === "completed") {
+    const duration = Date.now() - examBegan;
+    assert.ok((outcome === "early-long-turn" || duration >= 11 * 60_000) && duration <= 14 * 60_000, `mock interview lasted ${Math.round(duration / 1000)}s`);
+    const part3Started = stageTimes.find(value => value.stage.part === 3)!.time;
+    const reviewStarted = stageTimes.find(value => value.stage.status === "reviewing")!.time;
+    assert.ok(reviewStarted - part3Started >= 240_000 && reviewStarted - part3Started <= 300_000);
+    if (outcome === "completed" || outcome === "early-long-turn") {
       assert.deepEqual(final.feedback, feedback);
       assert.equal(speakingBand(final.feedback!), 6.5);
       assert.equal(speakingBand({ ...feedback, criteria: { ...feedback.criteria, pronunciation: rating(null) } }), null);

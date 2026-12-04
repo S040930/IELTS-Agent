@@ -17,6 +17,7 @@
 
 ## 文档索引
 
+- [AGENTS.md](AGENTS.md) 贡献者指南、开发命令与验证要求。
 - [docs/learning-system.md](docs/learning-system.md) 本机服务、界面偏好、画像、计划与复习。
 - [docs/computer-exam.md](docs/computer-exam.md) 考前准备、组卷快照、计时、作答、交卷与复盘。
 - [docs/plugins.md](docs/plugins.md) 插件 SDK、能力与生命周期。

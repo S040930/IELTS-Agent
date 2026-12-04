@@ -5,7 +5,16 @@ export interface ModelEvent {
   type: string; event_id?: string; item_id?: string; response_id?: string;
   delta?: string; text?: string; stash?: string; transcript?: string;
   session?: { turn_detection?: { create_response?: boolean } };
-  response?: { id: string; status: string; usage?: unknown };
+  error?: { code?: string; param?: string; message?: string };
+  response?: { id: string; status: string; usage?: unknown; status_details?: { error?: { code?: string; param?: string; message?: string } } };
+}
+
+export function speakingModelError(event: ModelEvent): string {
+  const error = event.error ?? event.response?.status_details?.error;
+  const details = [error?.code, error?.param].filter((value): value is string =>
+    typeof value === "string" && /^[\w.-]{1,100}$/.test(value));
+  const message = typeof error?.message === "string" ? error.message.trim().slice(0, 500) : "";
+  return t("speaking.error.modelFailed") + (details.length ? ` (${details.join(", ")})` : "") + (message ? ` ${message}` : "");
 }
 
 interface ConnectionEvents {
@@ -176,9 +185,9 @@ export class SpeakingConnection {
     this.channel.send(JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }));
   }
 
-  say(instruction: string) {
+  say(instruction: string, responseInstructions?: string) {
     this.send("conversation.item.create", { item: { type: "message", role: "user", content: [{ type: "input_text", text: instruction }] } });
-    this.send("response.create");
+    this.send("response.create", responseInstructions ? { response: { instructions: responseInstructions } } : {});
   }
 
   async attachMicrophone(enabled: boolean) {

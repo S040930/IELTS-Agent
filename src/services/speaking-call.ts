@@ -2,7 +2,7 @@ import { memoryContext, type LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import type { SpeakingFeedback, SpeakingLine, SpeakingPart } from "../shared/speaking.js";
 import { api } from "./api.js";
-import { SpeakingConnection, speakingMicrophone, type ModelEvent } from "./speaking-connection.js";
+import { SpeakingConnection, speakingMicrophone, speakingModelError, type ModelEvent } from "./speaking-connection.js";
 import { speakingReviewRequest } from "./speaking-review.js";
 import { examinerInstructions, speakingTopicTitle, type SpeakingTopic } from "./speaking-topics.js";
 
@@ -86,7 +86,7 @@ export class SpeakingCall {
 
   private receive(event: ModelEvent) {
     const type = event.type;
-    if (type === "error") { this.complete(null, t("speaking.error.modelFailed")); return; }
+    if (type === "error") { this.complete(null, speakingModelError(event)); return; }
     if (type === "session.updated") {
       if (this.reviewStep === "configure") {
         this.reviewStep = "respond";

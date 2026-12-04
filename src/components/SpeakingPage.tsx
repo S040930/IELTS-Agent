@@ -261,6 +261,7 @@ export function SpeakingPage({ onExitMock, exitGuard }: {
 
   if (onExitMock) {
     const cueCard = mockStage?.cardVisible ? mockPaper.current?.[2] : undefined;
+    const cues = cueCard?.cues;
     return <section className={"page-content speech-page" + (mockStage ? " speech-exam-live" : "")}>
       <header className="page-title-row"><div>
         <p className="page-eyebrow" lang="en" translate="no">Speaking</p>
@@ -274,9 +275,12 @@ export function SpeakingPage({ onExitMock, exitGuard }: {
       </> : <article className="speech-panel speech-studio">
         {mockStage ? <>
           <div className="speech-heading"><h2>Part {mockStage.part} · {partTitle(mockStage.part)}</h2></div>
-          {cueCard && <div lang="en">
+          {cueCard && <div lang="en" className="speech-cue-card">
             <p className="speech-question">{cueCard.prompt}</p>
-            <ul className="speech-cues">{cueCard.cues?.map(cue => <li key={cue}>{cue}</li>)}</ul>
+            {cues?.length ? <>
+              <p className="speech-cues-lead">You should say:</p>
+              <ul className="speech-cues">{cues.map((cue, index) => <li key={cue}>{index === cues.length - 1 ? "and explain " + cue.charAt(0).toLowerCase() + cue.slice(1) : cue}</li>)}</ul>
+            </> : null}
           </div>}
           <div className="speech-signal" data-active="true"><Icon name="mic" size={24} /><span role="status">{t(mockStatusKeys[mockStage.status])}</span></div>
           <div className="speech-actions"><button className="button button-outline" onClick={onExitMock}>{t("mock.speakingExit")}</button></div>

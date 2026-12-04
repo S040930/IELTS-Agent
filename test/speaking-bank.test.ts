@@ -70,13 +70,17 @@ test("each selected topic supplies its own title, card and questions to practice
   }
 });
 
-test("a speaking mock draws distinct interview topics and keeps the cue card with its discussion", () => {
-  const draws = [0, 0, 0.999];
+test("a speaking mock draws three distinct interview topics and keeps the cue card with its discussion", () => {
+  const draws = [0, 0, 0, 0.999];
   const mock = drawSpeakingMock(speakingBank, () => draws.shift()!);
-  const [first, second] = speakingBank.part1;
+  const [first, second, third] = speakingBank.part1;
   const card = speakingBank.cards.at(-1)!;
-  assert.equal(mock[1].id, first.id + "+" + second.id);
-  assert.deepEqual([mock[1].prompt, ...mock[1].followUps!], [...first.questions, ...second.questions]);
+  assert.equal(mock[1].id, [first.id, second.id, third.id].join("+"));
+  const segments = mock[1].segments!;
+  assert.deepEqual(segments.map(segment => segment.title.en), [first.title.en, second.title.en, third.title.en]);
+  assert.deepEqual(segments.flatMap(segment => segment.questions), [first, second, third].flatMap(group => group.questions));
+  assert.equal(mock[1].prompt, first.questions[0]);
+  assert.deepEqual([mock[1].prompt, ...mock[1].followUps!], segments.flatMap(segment => segment.questions));
   assert.equal(mock[2].id, card.id);
   assert.equal(mock[2].prompt, card.prompt);
   assert.deepEqual(mock[2].cues, card.cues);
