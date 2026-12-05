@@ -363,7 +363,7 @@ export function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, 
     setExitError("");
     setExitPending(true);
     try {
-      await saveQueue.current.catch(() => undefined);
+      // The store only accepts draft saves while the attempt is in progress.
       await api.abandonAttempt(draft.attemptId);
       try {
         window.localStorage.removeItem(activeAttemptKey);
@@ -443,10 +443,11 @@ export function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, 
       <div className="exam-exit-dialog" role="dialog" aria-modal="true" aria-busy={exitPending} aria-label={mock ? "Exit test" : "Exit practice"} onClick={(event) => event.stopPropagation()}>
         <h2>{mock ? "Exit test?" : "Exit practice?"}</h2>
         <p>Leaving now will discard this attempt’s answers and timer. You can continue the test or exit this attempt.</p>
+        {exitPending && <p className="exam-exit-detail" role="status">Waiting for the server to confirm the exit…</p>}
         {exitError && <p className="exam-exit-detail" role="alert">{exitError}</p>}
         <div className="exam-exit-actions">
           <button type="button" className="button button-primary" autoFocus disabled={exitPending} onClick={cancelExit}>Continue test</button>
-          <button type="button" className="button button-soft exam-exit-discard" disabled={exitPending} onClick={() => void discardAttempt()}>{exitPending ? "Exiting…" : "Exit and discard"}</button>
+          <button type="button" className="button button-soft exam-exit-discard" disabled={exitPending} onClick={() => void discardAttempt()}>{exitPending ? "Exiting…" : exitError ? "Retry exit" : "Exit and discard"}</button>
         </div>
       </div>
     </div>}
