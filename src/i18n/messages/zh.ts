@@ -10,6 +10,8 @@ export const zh = {
   "audio.downloading": "正在下载录音 {completed}/{total} · 已下载 {mb} MB，完成后即可开始",
   "audio.retry": "重试",
   "audio.restoring": "正在准备本地录音；已开始的模考仍按原时间计时。",
+  "speaking.error.credential": "口语临时凭据无效或已过期，请重新连接。",
+  "speaking.error.directConnection": "未能直连百炼，请检查网络或重试；部署方可切换到 SDP 代理模式。",
   "app.title": "不学雅思 · 英语学习工作室",
   "app.description": "听力与阅读机考练习、实时 AI 口语和学习复盘。",
   "brand.name": "不学雅思",

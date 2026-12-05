@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
 import { LearningStore } from "../server/db.js";
-import { defaultSpeakingModel, defaultSpeakingVoice, exchangeSpeakingOffer, speakingConfigurationError, speakingModel, speakingVoice } from "../server/services/speaking.js";
+import { createSpeakingToken, defaultSpeakingModel, defaultSpeakingVoice, exchangeSpeakingOffer, speakingConfigurationError, speakingModel, speakingVoice } from "../server/services/speaking.js";
 import { parseSpeakingRecord, type SpeakingRecord } from "../src/shared/speaking.js";
 
 test("speaking history saves a retry once and only persists the supported text fields", () => {
@@ -89,4 +89,24 @@ test("realtime host accepts Beijing, Shanghai and Singapore workspaces", () => {
     if (key === undefined) delete process.env.DASHSCOPE_API_KEY; else process.env.DASHSCOPE_API_KEY = key;
     if (host === undefined) delete process.env.IELTS_REALTIME_HOST; else process.env.IELTS_REALTIME_HOST = host;
   }
+});
+
+test("temporary credentials use the workspace token endpoint and reject expired or malformed responses", async t => {
+  const original = { ...process.env };
+  Object.assign(process.env, { DASHSCOPE_API_KEY: "long-lived-server-key", IELTS_REALTIME_HOST: "demo.cn-beijing.maas.aliyuncs.com" });
+  t.after(() => { process.env = original; });
+  const expires = Math.floor(Date.now() / 1000) + 60;
+  const upstream = t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, "https://demo.cn-beijing.maas.aliyuncs.com/api/v1/tokens?expire_in_seconds=60");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer long-lived-server-key");
+    assert.equal(init.redirect, "error");
+    return Response.json({ token: "st-short-lived", expires_at: expires });
+  });
+  assert.deepEqual(await createSpeakingToken(), { token: "st-short-lived", expiresAt: expires * 1000 });
+  for (const body of [{ token: "long-lived-server-key", expires_at: expires }, { token: "st-expired", expires_at: 0 }, { token: "st-long", expires_at: expires + 1800 }, {}]) {
+    upstream.mock.mockImplementation(async () => Response.json(body));
+    await assert.rejects(createSpeakingToken(), /临时凭据无效/);
+  }
+  upstream.mock.mockImplementation(async () => new Response("private provider message", { status: 403 }));
+  await assert.rejects(createSpeakingToken(), error => error instanceof Error && !error.message.includes("private provider"));
 });

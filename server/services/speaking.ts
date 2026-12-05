@@ -13,6 +13,38 @@ export function speakingVoice(): string {
   return process.env.IELTS_SPEAKING_VOICE?.trim() || defaultSpeakingVoice;
 }
 
+export function directSpeakingEnabled(): boolean {
+  return process.env.IELTS_SPEAKING_CONNECTION === "direct";
+}
+
+export function speakingEndpoint(): string {
+  const error = speakingConfigurationError();
+  if (error) throw new HttpError(error, 503);
+  const url = new URL("/api/v1/webrtc/realtime", "https://" + process.env.IELTS_REALTIME_HOST);
+  url.searchParams.set("model", speakingModel());
+  return url.href;
+}
+
+export async function createSpeakingToken(): Promise<{ token: string; expiresAt: number }> {
+  const url = new URL("/api/v1/tokens", speakingEndpoint());
+  url.searchParams.set("expire_in_seconds", "60");
+  try {
+    const response = await fetch(url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: "Bearer " + process.env.DASHSCOPE_API_KEY } });
+    if (!response.ok) throw new HttpError("无法签发口语临时凭据，请检查百炼权限或稍后重试。", response.status === 429 ? 429 : 502);
+    const data: unknown = await response.json();
+    if (!data || typeof data !== "object" || !("token" in data) || !("expires_at" in data) ||
+      typeof data.token !== "string" || !/^st-[\w.-]+$/.test(data.token) || data.token.length > 4096 || data.token === process.env.DASHSCOPE_API_KEY ||
+      typeof data.expires_at !== "number" || !Number.isFinite(data.expires_at) || data.expires_at * 1000 <= Date.now() + 5000 || data.expires_at * 1000 > Date.now() + 120_000) {
+      throw new HttpError("百炼返回的临时凭据无效，请重试。", 502);
+    }
+    return { token: data.token, expiresAt: data.expires_at * 1000 };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError("无法签发口语临时凭据，请检查百炼权限或稍后重试。", 502);
+  }
+}
+
 export function speakingConfigurationError(): string | null {
   if (!process.env.DASHSCOPE_API_KEY?.trim()) return "实时口语尚未配置 DASHSCOPE_API_KEY。";
   if (!/^[a-z0-9-]+\.(?:cn-beijing|cn-shanghai|ap-southeast-1)\.maas\.aliyuncs\.com$/i.test(process.env.IELTS_REALTIME_HOST ?? "")) {

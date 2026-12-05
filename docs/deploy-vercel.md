@@ -26,6 +26,7 @@
    | `IELTS_AI_API_KEY` | DeepSeek API 密钥 |
    | `DASHSCOPE_API_KEY` | 百炼实时口语密钥，可选 |
    | `IELTS_REALTIME_HOST` | 百炼北京或新加坡业务空间域名，可选 |
+   | `IELTS_SPEAKING_CONNECTION` | `direct` 下发 60 秒临时 Key 供客户端交换 SDP；默认 `proxy` |
 
    所有变量只由 Node Function 读取。两个模型的人民币费率规则见 [AI 用量与费用](../README.md#ai-用量与费用)。旧版美元费率变量无需配置。
 
@@ -56,7 +57,8 @@
 
 - 首次注册后，个人档案从默认目标开始。用户完成设置后，AI 按台北自然日生成当天的任务。
 - 学习 API、题目、插件入口与音频媒体代理均要求有效的 HttpOnly、Secure、SameSite Cookie。会话有效期为七天，退出时服务器撤销该会话。登录与注册按来源地址限流。
-- 媒体接口代理 Blob 响应并保留 Range 请求，音频不会暴露 Blob URL 或令牌。
+- 媒体接口代理 Blob 响应并保留 Range 请求，音频不会暴露 Blob URL 或令牌。听力准备页通过此接口完整下载所选录音；本次页面后续播放使用本地 Blob，首次下载仍占用媒体代理带宽，刷新会重新下载。
+- 口语 `direct` 模式只向已登录账号签发临时 Key，每账号每 15 分钟最多 20 次。应使用权限受限的独立百炼 Key；临时 Key 继承其权限。上线前在实际域名验证 `/api/speaking/connection` 的 no-store 响应、Qwen CORS、WebRTC 通话与账号用量。失败可切换 `proxy`，两种方式的音频均直连 Qwen。
 - Node Function 对每次请求创建 Neon 客户端；AI 计划任务使用 Vercel `waitUntil`，前端轮询持久化的提案状态。
 - Vercel 实例不支持运行时热插拔。插件在 `plugins/` 中随 Function 打包；增加插件后重新部署。
 - `/api/*`、`/media/*`、`/plugin-assets/*` 的重写均直接指向 `/api/[...path]`；不要依赖重写后的 `/api/...` 再次匹配重写规则。`functions.excludeFiles` 使用字符串格式。

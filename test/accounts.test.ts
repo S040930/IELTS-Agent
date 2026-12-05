@@ -34,6 +34,7 @@ test("local accounts isolate profiles, learning history and model usage", async 
   });
   let textRequests = 0;
   t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.pathname === "/api/v1/tokens") return Response.json({ token: "st-account-test", expires_at: Math.floor(Date.now() / 1000) + 60 });
     if (url.hostname.endsWith(".maas.aliyuncs.com")) return new Response(offer);
     assert.equal(url.href, "https://api.deepseek.com/chat/completions");
     textRequests++;
@@ -266,6 +267,25 @@ test("local accounts isolate profiles, learning history and model usage", async 
     costCny: 0.001365, inputAudioTokens: 100, outputAudioTokens: 50, missingUsage: 1, missingPrice: 0, missingAudio: 0,
   });
   assert.deepEqual((await request("/api/usage", b)).body, { models: [], voiceCallsWithoutUsage: 0 });
+  const connectionPath = "/api/speaking/connection";
+  delete process.env.IELTS_SPEAKING_CONNECTION;
+  assert.equal((await request(connectionPath, a, "POST", {})).body.mode, "proxy");
+  process.env.IELTS_SPEAKING_CONNECTION = "direct";
+  assert.equal((await request(connectionPath, undefined, "POST", {})).status, 401);
+  assert.equal((await request(connectionPath, a, "POST", {}, { "sec-fetch-site": "same-site" })).status, 403);
+  assert.equal((await request(connectionPath, b, "POST", {}, { "x-ielts-account": a.account.id })).status, 401);
+  const direct = await request(connectionPath, a, "POST", {});
+  assert.equal(direct.status, 200);
+  assert.equal(direct.headers.get("cache-control"), "no-store");
+  assert.equal(direct.body.token, "st-account-test");
+  assert.equal(direct.body.mode, "direct");
+  assert.ok(direct.body.endpoint.startsWith("https://workspace.cn-beijing.maas.aliyuncs.com/"));
+  const directUsage = "/api/speaking/calls/" + direct.body.callId + "/usage";
+  assert.equal((await request(directUsage, b, "POST", voiceEvent)).status, 404);
+  assert.equal((await request(directUsage, a, "POST", voiceEvent)).status, 200);
+  for (let i = 1; i < 20; i++) assert.equal((await request(connectionPath, a, "POST", {})).status, 200);
+  assert.equal((await request(connectionPath, a, "POST", {})).status, 429);
+  assert.equal((await request(connectionPath, b, "POST", {})).status, 200);
   assert.equal((await request("/api/auth/logout", a, "POST", {}, { "sec-fetch-site": "same-site" })).status, 403);
   assert.equal((await request("/api/auth/logout", a, "POST", {})).status, 200);
   assert.equal((await request("/api/usage", a)).status, 401);
