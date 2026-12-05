@@ -1,3 +1,4 @@
+import { setAudioCacheAccount } from "./audio-cache.js";
 import type { LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
@@ -18,7 +19,7 @@ export function errorMessage(value: unknown): string {
 }
 
 let accountId: string | undefined;
-export function setRequestAccount(id: string): void { accountId = id; }
+export function setRequestAccount(id?: string): void { accountId = id; setAudioCacheAccount(id); }
 
 function accountHeaders(): Record<string, string> {
   return { "x-ielts-locale": getLocale(), ...(accountId ? { "x-ielts-account": accountId } : {}) };
@@ -116,7 +117,7 @@ export const api = {
   authSession: () => request<AuthSession>("/api/auth/session"),
   login: (identifier: string, password: string) => request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ identifier, password }) }),
   register: (username: string, email: string, password: string) => request<AuthSession>("/api/auth/register", { method: "POST", body: JSON.stringify({ username, email, password }) }),
-  logout: () => request<AuthSession>("/api/auth/logout", { method: "POST", body: "{}" }),
+  logout: async () => { const result = await request<AuthSession>("/api/auth/logout", { method: "POST", body: "{}" }); setRequestAccount(undefined); return result; },
   saveAvatar: (imageBase64: string) => request<{ avatarVersion: string }>(accountAvatarPath, { method: "PUT", body: JSON.stringify({ imageBase64 }) }),
   removeAvatar: () => request<{ avatarVersion: null }>(accountAvatarPath, { method: "DELETE" }),
   usage: (signal?: AbortSignal) => request<UsageSummary>("/api/usage", { signal }),

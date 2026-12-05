@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t, useI18n } from "../i18n/index.js";
 import { causeOptions, skillName } from "../i18n/labels.js";
+import { prepareAudio, localAudioActivity, type PreparedAudio } from "../services/audio-cache.js";
 import { api, errorMessage } from "../services/api.js";
 import type { AnswerDraft, AttemptResult, BootstrapData, PublicActivity } from "../shared/domain.js";
 import { Icon } from "./Icon.js";
@@ -134,6 +135,8 @@ export function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, 
   const autoSubmit = useRef({ attemptId: draft.attemptId, started: false });
   const [timeoutState, setTimeoutState] = useState<"idle" | "submitting" | "failed">("idle");
   const [mountError, setMountError] = useState("");
+  const [materialLoading, setMaterialLoading] = useState(false);
+  const [mountVersion, setMountVersion] = useState(0);
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
@@ -218,14 +221,20 @@ export function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, 
     if (!plugin || !host.current) return;
     let cleanup: void | (() => void);
     let disposed = false;
+    const controller = new AbortController();
+    let prepared: PreparedAudio | undefined;
     let restoreFrame = 0;
     let restoreFrameNext = 0;
     let cleanupViewRestore: (() => void) | undefined;
     setMountError("");
-    void import(/* @vite-ignore */ plugin.browserUrl).then((module: { mountPractice?: (root: HTMLElement, state: Record<string, unknown>) => void | (() => void) }) => {
+    setMaterialLoading(true);
+    void (async () => {
+      prepared = await prepareAudio(activity, controller.signal);
+      if (disposed) { prepared.release(); return; }
+      const module = await import(/* @vite-ignore */ plugin.browserUrl) as { mountPractice?: (root: HTMLElement, state: Record<string, unknown>) => void | (() => void) };
       if (disposed || !host.current) return;
       if (typeof module.mountPractice !== "function") throw new Error("Invalid practice entry");
-      cleanup = module.mountPractice(host.current, { activity, draft, result, skillLabels, now: api.serverNow,
+      cleanup = module.mountPractice(host.current, { activity: localAudioActivity(activity, prepared), draft, result, skillLabels, now: api.serverNow,
         onAnswer: (answers: Record<string, string>) => {
           callbacks.current.onAnswer(answers);
         },
@@ -246,9 +255,10 @@ export function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, 
           });
         });
       }
-    }).catch((reason: unknown) => { console.error("Practice module failed to load", reason); setMountError("This practice could not be opened. Please try again later."); });
-    return () => { disposed = true; window.cancelAnimationFrame(restoreFrame); window.cancelAnimationFrame(restoreFrameNext); cleanupViewRestore?.(); cleanup?.(); };
-  }, [activity.id, plugin?.browserUrl, draft.attemptId, result?.submittedAt]);
+    })().catch((reason: unknown) => { if (!disposed) setMountError(errorMessage(reason)); })
+      .finally(() => { if (!disposed) setMaterialLoading(false); });
+    return () => { disposed = true; controller.abort(); window.cancelAnimationFrame(restoreFrame); window.cancelAnimationFrame(restoreFrameNext); cleanupViewRestore?.(); cleanup?.(); prepared?.release(); };
+  }, [activity.id, plugin?.browserUrl, draft.attemptId, result?.submittedAt, mountVersion]);
 
   useEffect(() => {
     if (result) return;
@@ -421,7 +431,8 @@ export function WorkspacePage({ activeAttemptKey, session, plugin, skillLabels, 
     </header>
     {draft.interruption && interruptionPresence.mounted && <div className={"notice" + (interruptionPresence.leaving ? " is-leaving" : "")}><Icon name="time" />A previous session was interrupted. Your answer draft has been restored.</div>}
     {error && <div className="notice error"><Icon name="close" />{error}</div>}
-    {(mountError || !plugin) && <div className="notice error"><Icon name="close" />{mountError || "This practice could not be opened. Please try again later."}</div>}
+    {materialLoading && <div className="notice" role="status">{t("audio.restoring")}</div>}
+    {(mountError || !plugin) && <div className="notice error"><Icon name="close" />{mountError || "This practice could not be opened. Please try again later."} <button type="button" onClick={() => setMountVersion(value => value + 1)}>{t("audio.retry")}</button></div>}
     {saveError && <div className="notice error"><Icon name="close" />{saveError}</div>}
     <div className="practice-host" ref={host} />
     {timeoutState !== "idle" && !result && <div className="exam-exit-overlay" role="presentation">
