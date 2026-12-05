@@ -131,6 +131,8 @@ const english: Record<string, string> = {
   "conversationId 无效。": "Invalid conversationId.",
 
   // Memory
+  "无法签发口语临时凭据，请检查百炼权限或稍后重试。": "Could not issue a temporary speaking credential. Check Bailian permissions or retry later.",
+  "百炼返回的临时凭据无效，请重试。": "Bailian returned an invalid temporary credential. Please retry.",
   "学习记忆已达 100 条，请先删除不再需要的记忆。": "You've reached the 100-memory limit. Delete a memory you no longer need first.",
   "学习记忆内容或适用科目无效。": "The memory content or subject is invalid.",
   "找不到这条学习记忆。": "This memory could not be found.",

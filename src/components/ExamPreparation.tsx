@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { t } from "../i18n/index.js";
+import { audioSources, prepareAudio, type AudioProgress, type PreparedAudio } from "../services/audio-cache.js";
 import type { ActivityMode, ActivitySummary } from "../shared/domain.js";
 
 export type Preparation = {
@@ -37,29 +39,23 @@ export function ExamPreparation({ preparation, busy, onBack, onStart }: {
   const [materialError, setMaterialError] = useState("");
   const [soundError, setSoundError] = useState("");
   const [preflightVersion, setPreflightVersion] = useState(0);
-  const sources = useMemo(() => activity.audioSections?.map((part) => part.audioUrl) ?? (activity.audioUrl ? [activity.audioUrl] : []), [activity]);
+  const sources = useMemo(() => audioSources(activity), [activity]);
+  const [progress, setProgress] = useState<AudioProgress>({ completed: 0, total: sources.length, bytes: 0 });
   useEffect(() => {
-    let cancelled = false;
-    const cleanups: Array<() => void> = [];
+    const controller = new AbortController();
+    let prepared: PreparedAudio | undefined;
     setDurations(null);
     setMaterialError("");
-    const probes = sources.map((src) => new Promise<number>((resolve, reject) => {
-      const audio = new Audio();
-      audio.preload = "metadata";
-      const timeout = window.setTimeout(() => reject(new Error("Audio check timed out. Check your connection and retry.")), 20000);
-      const readDuration = () => { if (Number.isFinite(audio.duration) && audio.duration > 0) resolve(audio.duration); };
-      audio.onloadedmetadata = readDuration;
-      audio.ondurationchange = readDuration;
-      audio.onerror = () => reject(new Error("A recording could not be loaded. Check your connection and retry."));
-      audio.src = src;
-      audio.load();
-      cleanups.push(() => { window.clearTimeout(timeout); audio.onloadedmetadata = null; audio.ondurationchange = null; audio.onerror = null; audio.removeAttribute("src"); audio.load(); });
-    }));
-    void Promise.all(probes).then((values) => { if (!cancelled) setDurations(values); })
-      .catch((reason: Error) => { if (!cancelled) setMaterialError(reason.message); })
-      .finally(() => cleanups.forEach((cleanup) => cleanup()));
-    return () => { cancelled = true; cleanups.forEach((cleanup) => cleanup()); };
-  }, [sources, preflightVersion]);
+    setProgress({ completed: 0, total: sources.length, bytes: 0 });
+    void prepareAudio(activity, controller.signal, setProgress).then(value => {
+      if (controller.signal.aborted) { value.release(); return; }
+      prepared = value;
+      setDurations(value.durations);
+    }).catch(reason => {
+      if (!controller.signal.aborted) setMaterialError(reason instanceof Error ? reason.message : t("audio.cacheFailed"));
+    });
+    return () => { controller.abort(); prepared?.release(); };
+  }, [activity, sources, preflightVersion]);
   useEffect(() => { const audio = sample.current; return () => audio?.pause(); }, []);
   const count = preparation.questionIds?.length ?? preparation.reviewIds?.length ?? activity.questionCount;
   const ready = durations !== null && (!mock || !listening || soundChecked);
@@ -90,8 +86,8 @@ export function ExamPreparation({ preparation, busy, onBack, onStart }: {
         <label className="exam-sound-confirm"><input type="checkbox" checked={soundChecked} disabled={!playedSample} onChange={(event) => setSoundChecked(event.target.checked)} />I can hear the sound clearly{!mock && " (optional for practice)"}</label>
         {soundError && <div className="exam-prep-error" role="alert">{soundError}</div>}
       </section>}
-      <div className="exam-preflight-status" role="status">{durations !== null ? "✓ Test materials are ready" : materialError ? "Material check needs attention" : "Checking test materials…"}</div>
-      {materialError && <div className="exam-prep-error" role="alert">{materialError} <button type="button" onClick={() => setPreflightVersion((value) => value + 1)}>Retry check</button></div>}
+      <div className="exam-preflight-status" role="status">{durations !== null ? t("audio.ready") : materialError ? t("audio.cacheFailed") : t("audio.downloading", { completed: progress.completed, total: progress.total, mb: (progress.bytes / 1048576).toFixed(1) })}</div>
+      {materialError && <div className="exam-prep-error" role="alert">{materialError} <button type="button" onClick={() => setPreflightVersion((value) => value + 1)}>{t("audio.retry")}</button></div>}
       <footer className="exam-prep-footer"><p>Your timer starts when you select Start test.</p><button type="button" className="exam-start-button" disabled={!ready || busy} onClick={() => { sample.current?.pause(); void onStart(durations ?? []); }}>{busy ? "Starting…" : mock ? "Start test" : "Start practice"}<span aria-hidden="true"> →</span></button></footer>
     </main>
   </div>;

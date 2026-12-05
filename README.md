@@ -35,6 +35,10 @@
 - [docs/content-package.md](docs/content-package.md)：题库包结构和本机安装。
 - [docs/learning-system.md](docs/learning-system.md)：画像、计划、复习和本机数据。
 
+## 客户端录音预加载
+
+听力准备页完整下载本次练习或模考的录音并显示进度，完成后才允许开始。之后播放、回放和切段使用本地 Blob；同一页面内重开录音可复用缓存，不再重复经过媒体代理。单文件上限 64 MiB，页面缓存上限 128 MiB，退出账号时清空；刷新需要重新下载。首次下载仍会使用服务端带宽，答案同步、交卷与 AI 服务仍需联网。详见 [机考流程](docs/computer-exam.md)。
+
 ## 实时口语练习
 
 在「口语练习」选择分段和话题，点「播放口语演示」可观看完整示例。九个话题均附本地双人配音、动态字幕和示例复盘，可暂停、重播或静音。演示无需百炼密钥或麦克风，结果仅在本次页面展示。
@@ -51,9 +55,15 @@ IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
 # 新加坡地域使用 你的业务空间ID.ap-southeast-1.maas.aliyuncs.com
 IELTS_SPEAKING_MODEL=qwen3.8-omni-flash-realtime
 IELTS_SPEAKING_VOICE=Tina
+# 可选：由浏览器使用短期凭据直接交换 SDP；默认 proxy
+IELTS_SPEAKING_CONNECTION=direct
 ```
 
 `IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名，并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。WebRTC 媒体走 UDP；如果浏览器安装了拦截 WebRTC 的扩展、开启了代理/VPN，或网络禁止 UDP，SDP 交换仍会成功，但 ICE 连通性检查会失败。请关闭相关扩展或代理后重试。
+
+`IELTS_SPEAKING_CONNECTION=direct` 启用临时 Key 直连：已登录客户端向 `POST /api/speaking/connection` 申请凭据，后端调用当前业务空间的 `/api/v1/tokens?expire_in_seconds=60`，客户端随后向 Qwen 直接发送 SDP。长期 Key 仅留在服务器；临时 Key 只用于当前握手，不写入缓存或日志。每账号每 15 分钟最多申请 20 次，限流保存在数据库中；直连会话仍绑定账号并上报用量。未设置或设为 `proxy` 时沿用服务端 SDP 代理。新前端遇到旧后端的 404 会使用代理；已经开始的直连失败不会自动重复创建会话。
+
+临时 Key 继承签发 Key 的全部权限，因此启用前应使用已限制到所需模型的独立 Key。直连需要提供商端点允许浏览器跨域请求；若部署网络不支持，可设置 `proxy`。两种方式下实时音频均直接在浏览器和 Qwen 之间传输，改变 SDP 握手方式不会解决 UDP/ICE 网络限制，也不会减少原本就未经过应用服务器的实时音频流量。临时凭据的协议、取消、鉴权和限流已通过模拟服务测试；当前环境未配置真实百炼凭据，仍需在实际部署来源验证 CORS 和通话。[官方临时 Key 文档](https://help.aliyun.com/zh/model-studio/generate-temporary-api-key)。
 
 接入协议和地域域名见[百炼 WebRTC 接入文档](https://help.aliyun.com/zh/model-studio/omni-realtime-webrtc-access)。
 

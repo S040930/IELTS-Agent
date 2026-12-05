@@ -6,6 +6,14 @@ import type { MessageKey, Message } from "../types.js";
  * English pluralisation, chosen by `t(key, { count })`.
  */
 export const en: Record<MessageKey, Message> = {
+  "audio.cacheFailed": "Recordings could not be prepared. Check your connection and retry.",
+  "audio.tooLarge": "These recordings exceed the local cache limit. Please choose a smaller practice.",
+  "audio.ready": "✓ Materials ready — recordings will play locally",
+  "audio.downloading": "Downloading recordings {completed}/{total} · {mb} MB received. Start when ready.",
+  "audio.retry": "Retry",
+  "audio.restoring": "Preparing local recordings. An existing mock test keeps its original deadline.",
+  "speaking.error.credential": "The temporary speaking credential is invalid or expired. Please reconnect.",
+  "speaking.error.directConnection": "Could not connect directly to Bailian. Check your network or retry; the operator can switch to SDP proxy mode.",
   "app.title": "English Studio · IELTS learning workspace",
   "app.description": "Computer-based IELTS listening and reading practice, live AI speaking, and learning reviews.",
   "brand.name": "English Studio",

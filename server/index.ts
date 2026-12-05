@@ -6,7 +6,7 @@ import type { AccountsStore } from "./accounts-store.js";
 import { voiceUsage } from "./services/model-usage.js";
 import { readJson, sendJson } from "./http-json.js";
 import { parseSpeakingRecord } from "../src/shared/speaking.js";
-import { exchangeSpeakingOffer, speakingConfigurationError, speakingModel, speakingVoice } from "./services/speaking.js";
+import { createSpeakingToken, directSpeakingEnabled, exchangeSpeakingOffer, speakingConfigurationError, speakingEndpoint, speakingModel, speakingVoice } from "./services/speaking.js";
 import { speakingBank } from "./content/speaking-bank.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -394,6 +394,17 @@ export async function createApp(options: ServerOptions = {}): Promise<{
     }
     if (path === "/api/speaking/context" && method === "GET") {
       sendJson(res, 200, { memories: relevantMemories(await store.memories(), "speaking", parsed.searchParams.get("topic") ?? "") });
+      return;
+    }
+    if (path === "/api/speaking/connection" && method === "POST") {
+      if (!directSpeakingEnabled()) { sendJson(res, 200, { mode: "proxy" }); return; }
+      if (!user) throw new HttpError("请先登录再继续学习。", 401);
+      // Shared database quota also covers multiple serverless instances.
+      if (!await user.accounts.allowAuthRequest("speaking-token:" + user.account.id, 20)) throw new HttpError("尝试次数较多，请稍后再试。", 429);
+      const credential = await createSpeakingToken();
+      const callId = randomUUID();
+      await user.accounts.openVoiceCall(user.account.id, callId, speakingModel(), process.env.IELTS_REALTIME_HOST!.split(".")[1]!);
+      sendJson(res, 200, { mode: "direct", ...credential, endpoint: speakingEndpoint(), callId, voice: speakingVoice() });
       return;
     }
     if (path === "/api/speaking/sdp" && method === "POST") {

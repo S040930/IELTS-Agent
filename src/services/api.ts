@@ -1,3 +1,5 @@
+import { setAudioCacheAccount } from "./audio-cache.js";
+import type { SpeakingConnectionConfig } from "../shared/speaking-connection.js";
 import type { LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
@@ -18,7 +20,7 @@ export function errorMessage(value: unknown): string {
 }
 
 let accountId: string | undefined;
-export function setRequestAccount(id: string): void { accountId = id; }
+export function setRequestAccount(id?: string): void { accountId = id; setAudioCacheAccount(id); }
 
 function accountHeaders(): Record<string, string> {
   return { "x-ielts-locale": getLocale(), ...(accountId ? { "x-ielts-account": accountId } : {}) };
@@ -98,6 +100,34 @@ export const api = {
   speakingRecord: (id: string) => request<SpeakingSessionRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),
   saveSpeaking: (record: SpeakingSessionRecord) => request<{ id: string }>("/api/speaking/sessions", { method: "POST", body: JSON.stringify(record) }),
   async speakingOffer(sdp: string, signal: AbortSignal): Promise<{ answer: string; callId: string | null; voice: string | null }> {
+    let config: SpeakingConnectionConfig;
+    try { config = await request<SpeakingConnectionConfig>("/api/speaking/connection", { method: "POST", body: "{}", signal }); }
+    catch (error) {
+      // An older backend can still provide the original SDP handshake.
+      if (error instanceof ApiError && error.status === 404) config = { mode: "proxy" };
+      else throw error;
+    }
+    if (config.mode === "direct") {
+      const endpoint = new URL(config.endpoint);
+      if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
+        !/^[a-z0-9-]+\.(?:cn-beijing|cn-shanghai|ap-southeast-1)\.maas\.aliyuncs\.com$/i.test(endpoint.hostname) || endpoint.port ||
+        endpoint.pathname !== "/api/v1/webrtc/realtime" || typeof config.token !== "string" || !config.token.startsWith("st-") ||
+        !Number.isFinite(config.expiresAt) || config.expiresAt <= serverNow() + 1000) throw new Error(t("speaking.error.credential"));
+      const deadline = requestDeadline(20_000, signal);
+      try {
+        const response = await fetch(endpoint.href, { method: "POST", signal: deadline.signal, credentials: "omit", redirect: "error", cache: "no-store",
+          headers: { "content-type": "application/sdp", authorization: "Bearer " + config.token }, body: sdp });
+        if (!response.ok) throw new Error(t("speaking.error.directConnection"));
+        const answer = await response.text();
+        if (!/^v=0\r?\n/.test(answer) || !/^m=audio /m.test(answer)) throw new Error(t("speaking.error.directConnection"));
+        return { answer, callId: config.callId, voice: config.voice };
+      } catch {
+        if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        // Never include provider bodies, request headers or temporary credentials in errors.
+        throw new Error(t("speaking.error.directConnection"));
+      } finally { deadline.dispose(); config.token = ""; }
+    }
+    if (config.mode !== "proxy") throw new Error(t("error.invalidResponse"));
     const response = await fetch("/api/speaking/sdp", { method: "POST", headers: { "content-type": "application/sdp", ...accountHeaders() }, body: sdp, signal });
     if (response.ok) return { answer: await response.text(), callId: response.headers.get("x-ielts-call-id"), voice: response.headers.get("x-ielts-speaking-voice") };
     if (response.status === 401) onUnauthorized?.();
@@ -116,7 +146,7 @@ export const api = {
   authSession: () => request<AuthSession>("/api/auth/session"),
   login: (identifier: string, password: string) => request<AuthSession>("/api/auth/login", { method: "POST", body: JSON.stringify({ identifier, password }) }),
   register: (username: string, email: string, password: string) => request<AuthSession>("/api/auth/register", { method: "POST", body: JSON.stringify({ username, email, password }) }),
-  logout: () => request<AuthSession>("/api/auth/logout", { method: "POST", body: "{}" }),
+  logout: async () => { const result = await request<AuthSession>("/api/auth/logout", { method: "POST", body: "{}" }); setRequestAccount(undefined); return result; },
   saveAvatar: (imageBase64: string) => request<{ avatarVersion: string }>(accountAvatarPath, { method: "PUT", body: JSON.stringify({ imageBase64 }) }),
   removeAvatar: () => request<{ avatarVersion: null }>(accountAvatarPath, { method: "DELETE" }),
   usage: (signal?: AbortSignal) => request<UsageSummary>("/api/usage", { signal }),
