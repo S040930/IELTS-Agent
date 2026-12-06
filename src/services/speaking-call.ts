@@ -141,13 +141,32 @@ export class SpeakingCall {
       this.pendingTranscripts.delete(event.item_id);
       this.configureReviewWhenReady();
     }
-    if (type === "response.text.done" && this.reviewStep === "respond" && event.response_id === this.reviewResponse) {
-      this.reviewText = event.text ?? "";
+    if (this.reviewStep === "respond" && this.reviewResponse && (!event.response_id || event.response_id === this.reviewResponse)) {
+      if ((type === "response.text.delta" || type === "response.output_text.delta") && event.delta) {
+        this.reviewText += event.delta;
+      } else if ((type === "response.text.done" || type === "response.output_text.done") && event.text) {
+        this.reviewText = event.text;
+      } else if (type === "response.content_part.done" && !this.reviewText.trim()) {
+        const partText = event.part?.text ?? event.part?.transcript ?? "";
+        if (partText) this.reviewText = partText;
+      } else if (type === "response.audio_transcript.done" && !this.reviewText.trim() && event.transcript) {
+        this.reviewText = event.transcript;
+      }
     }
     if (type !== "response.done") return;
     if (this.activeResponse === event.response?.id) this.activeResponse = undefined;
     if (this.reviewStep === "respond" && this.reviewResponse && this.reviewResponse === event.response?.id) {
-      const feedback = event.response.status === "completed" ? this.reviewRequest?.parse(this.reviewText) ?? null : null;
+      const rawText = this.reviewText.trim() ? this.reviewText : extractResponseText(event);
+      if (event.response.status !== "completed") {
+        console.warn("[speaking] review response incomplete", { status: event.response.status, details: event.response.status_details });
+        const reason = event.response.status_details?.error ? speakingModelError(event) : t("speaking.error.noFeedback");
+        this.complete(null, reason);
+        return;
+      }
+      const feedback = this.reviewRequest?.parse(rawText) ?? null;
+      if (!feedback) {
+        console.warn("[speaking] failed to parse review feedback", { textLength: rawText.length });
+      }
       this.complete(feedback, feedback ? "" : t("speaking.error.noFeedback"));
     } else if (this.phase === "speaking") this.events.status(t("speaking.status.yourTurn"));
     else this.configureReviewWhenReady();
@@ -266,4 +285,15 @@ export class SpeakingCall {
     this.drainTimer = undefined;
     this.connection.close();
   }
+}
+
+function extractResponseText(event: ModelEvent): string {
+  const parts: string[] = [];
+  for (const item of event.response?.output ?? []) {
+    for (const content of item.content ?? []) {
+      const value = content.text ?? content.transcript;
+      if (value) parts.push(value);
+    }
+  }
+  return parts.join("");
 }

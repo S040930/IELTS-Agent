@@ -193,3 +193,56 @@ test("SpeakingCall.finish() clears pendingResponse after drain timeout instead o
     Reflect.deleteProperty(navigator, "mediaDevices");
   }
 });
+
+test("SpeakingCall collects review feedback from response.text.delta and reports incomplete status errors", async t => {
+  const local = new Channel(), remote = new Channel();
+  class Peer {
+    connectionState = "connected";
+    iceGatheringState = "complete";
+    localDescription = { sdp: "v=0\r\na=candidate:1 1 UDP 1 127.0.0.1 3478 typ host\r\n" };
+    ondatachannel?: (event: { channel: Channel }) => void;
+    createDataChannel() { return local; }
+    addTransceiver() { return { sender: { async replaceTrack() {} } }; }
+    async createOffer() { return this.localDescription; }
+    async setLocalDescription() {}
+    async setRemoteDescription() { this.ondatachannel?.({ channel: remote }); }
+    getReceivers() { return []; }
+    close() {}
+  }
+  Object.defineProperty(globalThis, "RTCPeerConnection", { value: Peer, configurable: true });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    async getUserMedia() { return { getTracks: () => [{ enabled: true, stop() {} }], getAudioTracks: () => [] }; },
+  } });
+  t.mock.method(api, "speakingContext", async () => ({ memories: [] }));
+  t.mock.method(api, "speakingOffer", async () => ({ answer: "answer", callId: "test-call", voice: null }));
+
+  let result: { final: SpeakingLine[]; feedback: unknown; reason: string } | undefined;
+  const call = new SpeakingCall(2, parts[2].topics[0], {
+    phase() {}, status() {}, audio() {}, lines() {},
+    finished: (final, feedback, reason) => { result = { final, feedback, reason }; },
+  });
+  try {
+    await call.start();
+    remote.emit("session.created");
+    remote.emit("session.updated");
+    await call.beginSpeaking();
+    remote.emit("input_audio_buffer.committed", { item_id: "a" });
+    remote.emit("conversation.item.input_audio_transcription.completed", { item_id: "a", transcript: "A park." });
+    call.finish();
+    remote.emit("session.updated");
+    remote.emit("response.created", { response: { id: "review" } });
+    const rating = { band: null, note: "回答太短。" };
+    const feedback = { advice: "用一个例子展开。", quote: "A park.", revision: "It is a park.", criteria: {
+      fluency: rating, vocabulary: rating, grammar: rating, pronunciation: rating,
+    } };
+    const json = JSON.stringify(feedback);
+    remote.emit("response.text.delta", { response_id: "review", delta: json.slice(0, 20) });
+    remote.emit("response.text.delta", { delta: json.slice(20) });
+    remote.emit("response.done", { response: { id: "review", status: "completed" } });
+    assert.deepEqual(result, { final: [{ id: "a", role: "learner", text: "A park." }], feedback, reason: "" });
+  } finally {
+    call.interrupt();
+    Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+    Reflect.deleteProperty(navigator, "mediaDevices");
+  }
+});

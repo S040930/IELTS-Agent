@@ -58,9 +58,7 @@ ${JSON.stringify({ parts: grouped, adviceContext }).replace(/</g, "\\u003c")}
 </session_data>`;
 
   function parse(raw: string): SpeakingFeedback | null {
-    let value: unknown;
-    try { value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
-    catch { return null; }
+    const value = parseJsonObject(raw);
     if (!isObject(value) || !usableText(value.advice) || !isObject(value.criteria)) return null;
     const ratings = {} as SpeakingFeedback["criteria"];
     const insufficient = locale === "zh" ? "本场缺少可核实的评分证据。" : "This session lacks verifiable evidence for this criterion.";
@@ -152,9 +150,7 @@ An evidence entry is {"sampleId":"P2-1","observation":"…","quote":"…"}; omit
   }
 
   function parse(raw: string): MockAssessmentResult | null {
-    let value: unknown;
-    try { value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
-    catch { return null; }
+    const value = parseJsonObject(raw);
     if (!isObject(value) || !usableText(value.advice) || !isObject(value.criteria)) return null;
     const ratings = {} as SpeakingFeedback["criteria"];
     const insufficient = locale === "zh" ? "本场缺少可核实的评分证据。" : "This session lacks verifiable evidence for this criterion.";
@@ -207,6 +203,25 @@ An evidence entry is {"sampleId":"P2-1","observation":"…","quote":"…"}; omit
   }
 
   return { instructions, content, hasAnswers, hasAudio, missingAudioParts, parse };
+}
+
+function parseJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  const unfenced = trimmed.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim();
+  try {
+    return JSON.parse(unfenced);
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1];
+    if (fenced) {
+      try { return JSON.parse(fenced.trim()); } catch { /* fall through */ }
+    }
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(trimmed.slice(start, end + 1)); } catch { /* fall through */ }
+    }
+    return null;
+  }
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

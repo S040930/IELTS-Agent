@@ -4,9 +4,16 @@ import { api } from "./api.js";
 export interface ModelEvent {
   type: string; event_id?: string; item_id?: string; response_id?: string;
   delta?: string; text?: string; stash?: string; transcript?: string;
+  part?: { text?: string; transcript?: string };
   session?: { turn_detection?: { create_response?: boolean } };
   error?: { code?: string; param?: string; message?: string };
-  response?: { id: string; status: string; usage?: unknown; status_details?: { error?: { code?: string; param?: string; message?: string } } };
+  response?: {
+    id: string;
+    status: string;
+    usage?: unknown;
+    output?: Array<{ content?: Array<{ text?: string; transcript?: string }> }>;
+    status_details?: { error?: { code?: string; param?: string; message?: string } };
+  };
 }
 
 export function speakingModelError(event: ModelEvent): string {

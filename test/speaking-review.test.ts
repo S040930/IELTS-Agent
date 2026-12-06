@@ -210,3 +210,28 @@ test("old mock records still load and new part reviews survive a JSON round trip
   assert.deepEqual(parseSpeakingRecord(old), old);
   assert.equal(parseSpeakingRecord({ ...record, partReviews: { 1: { note: "x", sampleIds: ["P2-1"] } } }), null);
 });
+
+test("speakingReviewRequest.parse extracts JSON wrapped in prose or fenced blocks", () => {
+  const review = speakingReviewRequest("zh", "practice", [{
+    part: 2,
+    task: "Describe a park",
+    questions: [],
+    answers: [{ itemId: "a", transcript: "I often visit a quiet park near home.", audioCommitted: true }],
+  }]);
+  const payload = {
+    advice: "补充细节。",
+    quote: "a quiet park",
+    revision: "a peaceful park",
+    criteria: {
+      fluency: { band: 6, note: "连贯", evidence: [{ sampleId: "P2-1", observation: "流畅" }] },
+      vocabulary: { band: 6, note: "词汇恰当", evidence: [{ sampleId: "P2-1", observation: "自然", quote: "a quiet park" }] },
+      grammar: { band: 6, note: "语法稳定", evidence: [{ sampleId: "P2-1", observation: "准确", quote: "I often visit" }] },
+      pronunciation: { band: 6, note: "清晰", evidence: [{ sampleId: "P2-1", observation: "重音自然" }] },
+    },
+  };
+  const wrapped = `以下是本次评估：\n\`\`\`json\n${JSON.stringify(payload)}\n\`\`\`\n希望有帮助。`;
+  const parsed = review.parse(wrapped);
+  assert.ok(parsed);
+  assert.equal(parsed.criteria.fluency.band, 6);
+  assert.equal(parsed.quote, "a quiet park");
+});
