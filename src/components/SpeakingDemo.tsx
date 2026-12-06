@@ -3,6 +3,7 @@ import { t, useI18n } from "../i18n/index.js";
 import { demos } from "../services/speaking-demo.js";
 import type { SpeakingDemoTopic } from "../services/speaking-topics.js";
 import type { SpeakingPart, SpeakingRecord } from "../shared/speaking.js";
+import { SpeakingCueCard } from "./SpeakingCueCard.js";
 import { SpeakingReview } from "./SpeakingReview.js";
 import { Icon } from "./Icon.js";
 
@@ -110,7 +111,7 @@ function DemoPlayer({ part, topic, onExit, onReplay }: Props & { onReplay: () =>
         <span role="status">{paused ? t("demo.paused") : status}</span>
       </div>
       {preparing ? <div className="demo-caption"><strong>{t("demo.preparingCard", { seconds: Math.ceil(turns[1].start - seconds) })}</strong>
-        <p lang="en">{topic.prompt}</p><ul lang="en">{topic.cues?.map(cue => <li key={cue}>{cue}</li>)}</ul></div>
+        <SpeakingCueCard prompt={topic.prompt} cues={topic.cues} /></div>
       : <div className="demo-caption" key={current?.start ?? "opening"}><strong>{connecting ? t("demo.currentPrompt") : reviewing ? t("demo.currentAnswer") : role}</strong>
         <p lang="en">{connecting ? topic.prompt : caption}</p></div>}
       <progress aria-label={t("demo.progress")} className="demo-progress" max={duration} value={seconds} />

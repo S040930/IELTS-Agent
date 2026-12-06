@@ -23,11 +23,13 @@ export class SpeakingCall {
   private configured = false;
   private muted = false;
   private learnerSpeaking = false;
+  private uncommittedSpeech = false;
   private activeResponse?: string;
   private waitingCommit = false;
   private pendingResponse = false;
   private committedAudio = new Set<string>();
   private pendingTranscripts = new Set<string>();
+  private drainTimer?: ReturnType<typeof setTimeout>;
   private reviewStep: "idle" | "drain" | "configure" | "respond" = "idle";
   private reviewText = "";
   private reviewResponse?: string;
@@ -74,13 +76,21 @@ export class SpeakingCall {
     }
   }
 
+  private get silenceDuration() {
+    return this.part === 2 ? 1000 : this.part === 1 ? 3000 : 4000;
+  }
+
   private initialize(voice?: string) {
     this.configured = true;
     this.connection.send("session.update", { session: {
       modalities: ["text", "audio"], instructions: examinerInstructions(this.part, this.topic),
       ...(voice ? { voice } : {}),
       input_audio_transcription: { model: "qwen3-asr-flash-realtime" },
-      turn_detection: this.part === 2 ? null : { type: "server_vad", silence_duration_ms: 900 },
+      // WebRTC audio input uses server VAD. Part 2 keeps autonomous speaking, so VAD only
+      // segments and submits audio; it must not create an examiner response mid-monologue.
+      turn_detection: this.part === 2
+        ? { type: "server_vad", silence_duration_ms: this.silenceDuration, create_response: false, interrupt_response: false }
+        : { type: "server_vad", silence_duration_ms: this.silenceDuration },
     } });
   }
 
@@ -93,6 +103,10 @@ export class SpeakingCall {
         this.connection.send("response.create");
       } else if (this.phase === "connecting" && this.configured) {
         clearTimeout(this.timer);
+        if (this.part === 2 && event.session?.turn_detection?.create_response === true) {
+          this.complete(null, t("speaking.error.autoResponse"));
+          return;
+        }
         if (this.part === 2) {
           this.setPhase("preparing");
           this.limit(60_000, () => void this.beginSpeaking());
@@ -102,11 +116,13 @@ export class SpeakingCall {
     }
     if (type === "input_audio_buffer.speech_started") {
       this.learnerSpeaking = true;
+      this.uncommittedSpeech = true;
       if (this.phase === "speaking") this.events.status(t("speaking.status.listening"));
     }
     if (type === "input_audio_buffer.speech_stopped") this.learnerSpeaking = false;
     if (type === "input_audio_buffer.committed") {
       this.waitingCommit = false;
+      this.uncommittedSpeech = false;
       if (event.item_id) {
         this.committedAudio.add(event.item_id);
         if (!this.confirmed.has(event.item_id)) this.pendingTranscripts.add(event.item_id);
@@ -188,17 +204,30 @@ export class SpeakingCall {
     this.connection.stopMicrophone();
     this.limit(30_000, () => this.complete(null, t("speaking.error.feedbackTimeout")));
     try {
-      if (this.part === 2 || this.learnerSpeaking) {
-        this.waitingCommit = true;
-        if (this.part === 2) this.connection.send("input_audio_buffer.commit");
-      }
+      // Server VAD submits the final segment. Wait for that submission, but do not hang if
+      // the provider has already settled and will send no further commit.
+      this.waitingCommit = this.learnerSpeaking || this.uncommittedSpeech;
       if (this.activeResponse) this.connection.send("response.cancel");
+      this.drainTimer = setTimeout(() => {
+        this.drainTimer = undefined;
+        if (this.reviewStep !== "drain") return;
+        this.waitingCommit = false;
+        this.pendingResponse = false;
+        if (this.activeResponse) {
+          this.connection.send("response.cancel");
+          this.activeResponse = undefined;
+        }
+        this.pendingTranscripts.clear();
+        this.configureReviewWhenReady();
+      }, 6_000);
       this.configureReviewWhenReady();
     } catch { this.complete(null, t("speaking.error.feedbackConnect")); }
   }
 
   private configureReviewWhenReady() {
     if (this.reviewStep !== "drain" || this.activeResponse || this.pendingResponse || this.waitingCommit || this.pendingTranscripts.size) return;
+    clearTimeout(this.drainTimer);
+    this.drainTimer = undefined;
     const lines = this.reviewLines();
     const transcripts = new Map(lines.filter(line => line.role === "learner").map(line => [line.id, line.text]));
     const sources = new Set([...this.committedAudio, ...transcripts.keys()]);
@@ -210,7 +239,11 @@ export class SpeakingCall {
     }], memoryContext(this.memories));
     if (!this.reviewRequest.hasAnswers) { this.complete(null, t("speaking.error.noFeedback")); return; }
     this.reviewStep = "configure";
-    this.connection.send("session.update", { session: { modalities: ["text"], turn_detection: null, instructions: this.reviewRequest.instructions } });
+    this.connection.send("session.update", { session: {
+      modalities: ["text"],
+      turn_detection: { type: "server_vad", silence_duration_ms: this.silenceDuration, create_response: false, interrupt_response: false },
+      instructions: this.reviewRequest.instructions,
+    } });
   }
 
   private reviewLines() {
@@ -229,6 +262,8 @@ export class SpeakingCall {
   private close() {
     if (this.closed) return;
     clearTimeout(this.timer);
+    clearTimeout(this.drainTimer);
+    this.drainTimer = undefined;
     this.connection.close();
   }
 }

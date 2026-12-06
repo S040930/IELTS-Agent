@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
 import { LearningStore } from "../server/db.js";
 import { createSpeakingToken, defaultSpeakingModel, defaultSpeakingVoice, exchangeSpeakingOffer, speakingConfigurationError, speakingModel, speakingVoice } from "../server/services/speaking.js";
-import { parseSpeakingRecord, type SpeakingRecord } from "../src/shared/speaking.js";
+import { parseSpeakingRecord, type SpeakingMockRecord, type SpeakingRecord } from "../src/shared/speaking.js";
 
 test("speaking history saves a retry once and only persists the supported text fields", () => {
   const record: SpeakingRecord = {
@@ -22,6 +22,35 @@ test("speaking history saves a retry once and only persists the supported text f
   } finally { store.close(); }
 });
 
+test("mock records keep an optional scoring failure and older records still load", () => {
+  const section = (title: string) => ({ title: { en: title, zh: "分段" }, lines: [] });
+  const record: SpeakingMockRecord = {
+    id: crypto.randomUUID(), part: 0, topic: "2026-09", endedAt: new Date().toISOString(),
+    sections: { 1: section("Work and study"), 2: section("A quiet place"), 3: section("A quiet place") },
+    feedback: null, reviewFailure: "timeout",
+    missingAudioParts: [2], partReviews: { 1: { note: "Short answers stay on topic.", sampleIds: ["P1-1"] } },
+  };
+  assert.deepEqual(parseSpeakingRecord(record), record);
+  for (const failure of ["no_answers", "timeout", "disconnected", "invalid", "unavailable", "payload_too_large"] as const) {
+    assert.deepEqual(parseSpeakingRecord({ ...record, reviewFailure: failure }), { ...record, reviewFailure: failure });
+  }
+  const old = { ...record, id: crypto.randomUUID() };
+  delete old.reviewFailure;
+  delete old.missingAudioParts;
+  delete old.partReviews;
+  assert.deepEqual(parseSpeakingRecord(old), old);
+  assert.equal(parseSpeakingRecord({ ...record, reviewFailure: "unknown" }), null);
+
+  const store = new LearningStore(":memory:");
+  try {
+    store.saveSpeaking(record);
+    assert.deepEqual(store.speakingRecord(record.id), record);
+    store.saveSpeaking(old);
+    assert.deepEqual(store.speakingRecord(old.id), old);
+    assert.equal(store.speakingHistory().length, 2);
+  } finally { store.close(); }
+});
+
 test("SDP exchange pins upstream, forwards audio offer and translates provider auth errors", async (t) => {
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
     assert.equal(url.href, "https://demo.cn-beijing.maas.aliyuncs.com/api/v1/webrtc/realtime?model=qwen3.8-omni-flash-realtime");
@@ -36,9 +65,18 @@ test("SDP exchange pins upstream, forwards audio offer and translates provider a
   const request = { headers: { "content-type": "application/sdp" }, async *[Symbol.asyncIterator]() { yield Buffer.from(offer); } } as unknown as IncomingMessage;
   try {
     delete process.env.IELTS_SPEAKING_MODEL;
-    process.env.DASHSCOPE_API_KEY = "test";
-    process.env.IELTS_REALTIME_HOST = "demo.cn-beijing.maas.aliyuncs.com";
+    process.env.DASHSCOPE_API_KEY = "  test\n";
+    process.env.IELTS_REALTIME_HOST = " demo.cn-beijing.maas.aliyuncs.com ";
     assert.equal(await exchangeSpeakingOffer(request), offer);
+    const logs: unknown[][] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => { logs.push(args); });
+    t.mock.method(globalThis, "fetch", async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+    });
+    await assert.rejects(exchangeSpeakingOffer(request), /连接百炼超时/);
+    assert.equal(logs.length, 1);
+    assert.match(JSON.stringify(logs[0]), /ETIMEDOUT/);
+    assert.doesNotMatch(JSON.stringify(logs[0]), /test/);
     t.mock.method(globalThis, "fetch", async () => new Response("", { status: 401 }));
     await assert.rejects(exchangeSpeakingOffer(request), /鉴权失败/);
     delete process.env.DASHSCOPE_API_KEY;

@@ -150,6 +150,24 @@ export interface AttemptResult extends AnswerDraft {
   sample: boolean;
 }
 
+export interface SectionAttemptSummary {
+  attemptId: string;
+  activityId: string;
+  activityTitle: string;
+  part?: 1 | 2 | 3 | 4;
+  difficulty?: 1 | 2 | 3;
+  mode: ActivityMode;
+  startedAt: string;
+  submittedAt: string;
+  score: number;
+  total: number;
+  sample: boolean;
+  hintedCount: number;
+  durationSeconds?: number;
+}
+
+export type ListeningAttemptSummary = SectionAttemptSummary;
+
 export interface QuestionResult {
   questionId: string;
   correct: boolean;

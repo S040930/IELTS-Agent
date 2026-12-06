@@ -6,7 +6,8 @@ import type { AccountsStore } from "./accounts-store.js";
 import { voiceUsage } from "./services/model-usage.js";
 import { readJson, sendJson } from "./http-json.js";
 import { parseSpeakingRecord } from "../src/shared/speaking.js";
-import { createSpeakingToken, directSpeakingEnabled, exchangeSpeakingOffer, speakingConfigurationError, speakingEndpoint, speakingModel, speakingVoice } from "./services/speaking.js";
+import { createSpeakingToken, directSpeakingEnabled, exchangeSpeakingOffer, speakingConfigurationError, speakingEndpoint, speakingModel, speakingRegion, speakingVoice } from "./services/speaking.js";
+import { assessSpeakingMock } from "./services/speaking-assessment.js";
 import { speakingBank } from "./content/speaking-bank.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -16,7 +17,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 
 import { pipeline } from "node:stream/promises";
 import { realpath } from "node:fs/promises";
 import { basename, extname, join, resolve, sep } from "node:path";
-import { activitySummary, type Activity, type ActivityMode, type AnswerDraft, type BootstrapData, type LearnerProfile, type PlanProposal, type PlanTask } from "../src/shared/domain.js";
+import { activitySummary, type Activity, type ActivityMode, type AnswerDraft, type BootstrapData, type LearnerProfile, type PlanProposal, type PlanTask, type SectionAttemptSummary } from "../src/shared/domain.js";
 import { LearningStore } from "./db.js";
 import type { LearningRepository } from "./store-contract.js";
 import { PluginRegistry, toPublicActivity } from "./plugins/registry.js";
@@ -412,12 +413,19 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       res.setHeader("X-IELTS-Speaking-Voice", speakingVoice());
       if (user) {
         const id = randomUUID();
-        const region = process.env.IELTS_REALTIME_HOST!.split(".")[1]!;
-        await user.accounts.openVoiceCall(user.account.id, id, speakingModel(), region);
+        await user.accounts.openVoiceCall(user.account.id, id, speakingModel(), speakingRegion());
         res.setHeader("X-IELTS-Call-Id", id);
       }
       res.writeHead(200, { "content-type": "application/sdp", "cache-control": "no-store" });
       res.end(answer);
+      return;
+    }
+    if (path === "/api/speaking/mock/assessment" && method === "POST") {
+      const assessment = await assessSpeakingMock(req, locale);
+      if (user) {
+        await user.accounts.recordUsage(user.account.id, "assessment:" + assessment.requestId, "voice", assessment.model, assessment.usage);
+      }
+      sendJson(res, 200, assessment.result);
       return;
     }
     if (path === "/api/speaking/sessions" && method === "GET") {
@@ -432,11 +440,20 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       sendJson(res, 200, { id: record.id });
       return;
     }
-    if (path.startsWith("/api/speaking/sessions/") && method === "GET") {
-      const record = await store.speakingRecord(path.slice("/api/speaking/sessions/".length));
-      if (!record) throw new HttpError("找不到这次口语练习。", 404);
-      sendJson(res, 200, record);
-      return;
+    if (path.startsWith("/api/speaking/sessions/")) {
+      const id = decodeURIComponent(path.slice("/api/speaking/sessions/".length));
+      if (!id) throw new HttpError("找不到这次口语练习。", 404);
+      if (method === "GET") {
+        const record = await store.speakingRecord(id);
+        if (!record) throw new HttpError("找不到这次口语练习。", 404);
+        sendJson(res, 200, record);
+        return;
+      }
+      if (method === "DELETE") {
+        if (!await store.deleteSpeaking(id)) throw new HttpError("找不到这次口语练习。", 404);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
     }
     if (path === "/api/plan-proposals/status" && method === "GET") { sendJson(res, 200, { proposal: await publicProposal(locale) }); return; }
     if (path === "/api/bootstrap" && method === "GET") {
@@ -546,6 +563,42 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       return;
     }
 
+    if ((path === "/api/listening/records" || path === "/api/reading/records") && method === "GET") {
+      const section = path === "/api/reading/records" ? "reading" : "listening";
+      const attempts = await store.attemptsBySection(section, 200);
+      const catalog = new Map(activities().map((item) => [item.id, item]));
+      const mockTitle = section === "reading"
+        ? (locale === "en" ? "Reading · Combination paper" : "阅读 · 组合模拟卷")
+        : (locale === "en" ? "Listening · Combination paper" : "听力 · 组合模拟卷");
+      const records: SectionAttemptSummary[] = await Promise.all(attempts.map(async (attempt) => {
+        const activity = catalog.get(attempt.activityId) ?? (isMockActivityId(attempt.activityId) ? await store.mockPaper(attempt.activityId) : undefined);
+        const activityTitle = attempt.mode === "mock" && isMockActivityId(attempt.activityId)
+          ? mockTitle
+          : activity?.title ?? attempt.activityId;
+        const duration = Object.values(attempt.questionTimeSeconds ?? {}).reduce(
+          (sum, seconds) => sum + (Number.isFinite(seconds) && seconds > 0 ? seconds : 0),
+          0,
+        );
+        return {
+          attemptId: attempt.attemptId,
+          activityId: attempt.activityId,
+          activityTitle,
+          ...(activity?.part !== undefined ? { part: activity.part } : {}),
+          ...(activity?.difficulty !== undefined ? { difficulty: activity.difficulty } : {}),
+          mode: attempt.mode,
+          startedAt: attempt.startedAt,
+          submittedAt: attempt.submittedAt,
+          score: attempt.score,
+          total: attempt.total,
+          sample: attempt.sample,
+          hintedCount: attempt.hintedQuestionIds.length,
+          ...(duration > 0 ? { durationSeconds: Math.round(duration) } : {}),
+        };
+      }));
+      sendJson(res, 200, { records });
+      return;
+    }
+
     if (path === "/api/attempts" && method === "POST") {
       const body = await readJson(req, 12_000);
       const activityId = requiredString(body, "activityId", 180);
@@ -600,6 +653,11 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       if (operation === "abandon" && method === "POST") {
         await store.abandonAttempt(attemptId);
         sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (method === "DELETE" && !operation) {
+        if (!await store.deleteAttempt(attemptId)) throw new HttpError("练习记录不存在。", 404);
+        await sendMutationBootstrap(res, "删除练习记录", locale);
         return;
       }
       const [draft, completedAttempt] = await Promise.all([store.draft(attemptId), store.attempt(attemptId)]);

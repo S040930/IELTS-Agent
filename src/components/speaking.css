@@ -11,11 +11,12 @@
 .speech-meta, .speech-config, .speech-transcript p { color: var(--muted); font-size: 12.5px; line-height: 1.65; }
 .speech-meta { margin: 2px 0 10px; }
 .speech-question { max-width: 26em; margin: 18px 0; color: var(--ink); font-size: clamp(20px, 2.1vw, 24px); font-weight: 600; letter-spacing: -.02em; line-height: 1.38; }
-.speech-cues { display: grid; gap: 7px; margin: 0 0 18px; padding: 14px 18px; border: 1px solid var(--panel-accent-border); border-left: 3px solid var(--accent); border-radius: 0 var(--radius-md) var(--radius-md) 0; background: var(--accent-tint); color: var(--ink-soft); font-size: 13.5px; line-height: 1.55; }
+.speech-cue-body { margin: 6px 0 18px; padding: 14px 18px; border: 1px solid var(--panel-accent-border); border-left: 3px solid var(--accent); border-radius: 0 var(--radius-md) var(--radius-md) 0; background: var(--accent-tint); }
+.speech-cues { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; color: var(--ink-soft); font-size: 13.5px; line-height: 1.55; }
 .speech-cue-card { margin: 18px 0; }
 .speech-cue-card .speech-question { margin: 0 0 12px; }
-.speech-cue-card .speech-cues { margin-top: 6px; }
-.speech-cues-lead { margin: 0; padding: 0 18px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+.speech-cues-lead { margin: 0 0 7px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+.speech-cue-ending { margin: 7px 0 0; color: var(--ink-soft); font-size: 13.5px; font-weight: 500; line-height: 1.55; }
 .speech-segments { --seg-gap: 4px; --seg-pad: 4px; position: relative; display: inline-grid; grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 100%; gap: var(--seg-gap); margin: 0 0 18px; padding: var(--seg-pad); border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface-2); }
 .speech-segments button { position: relative; z-index: 1; display: grid; gap: 2px; min-width: 0; padding: 7px clamp(10px, 3vw, 20px); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-weight: 500; text-align: left; cursor: pointer; transition: color var(--motion-base) var(--ease-standard); }
 .speech-segments button:hover { color: var(--ink); }
@@ -29,15 +30,18 @@
 .speech-link { padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: 12.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
 .speech-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .speech-history { margin-top: 24px; }
-.speech-history h2 { margin: 0 0 10px; padding: 0; border: 0; color: var(--ink); font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
+.speech-history-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 10px; }
+.speech-history h2 { margin: 0; padding: 0; border: 0; color: var(--ink); font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
 .speech-history ul, .speech-transcript ol { margin: 0; padding: 0; list-style: none; }
 .speech-history ul { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
 .speech-history li + li, .speech-transcript li + li { border-top: 1px solid var(--hairline); }
-.speech-history button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 18px; border: 0; background: transparent; color: var(--ink); font-size: 13.5px; font-weight: 500; text-align: left; cursor: pointer; transition: background var(--motion-quick) var(--ease-standard); }
-.speech-history button:hover { background: var(--highlight-surface); }
-.speech-history button svg { color: var(--line-strong); transition: transform var(--motion-base) var(--ease-out), color var(--motion-base) var(--ease-standard); }
-.speech-history button:hover svg { color: var(--accent); transform: translateX(3px); }
-.speech-history small { margin-left: auto; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.speech-history-row { display: flex; align-items: center; gap: 6px; padding-right: 12px; transition: background var(--motion-quick) var(--ease-standard); }
+.speech-history-row:hover { background: var(--highlight-surface); }
+.speech-history-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 13px 10px 13px 18px; border: 0; background: transparent; color: var(--ink); font-size: 13.5px; font-weight: 500; text-align: left; cursor: pointer; }
+.speech-history-open > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speech-history-open svg { flex: 0 0 auto; color: var(--line-strong); transition: transform var(--motion-base) var(--ease-out), color var(--motion-base) var(--ease-standard); }
+.speech-history-open:hover svg { color: var(--accent); transform: translateX(3px); }
+.speech-history-open small { margin-left: auto; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 声学舞台：清爽淡靛蓝面板 + 中心柔光 + 9 柱精细声波 */
 .speech-signal { position: relative; overflow: hidden; min-height: 152px; flex-direction: column; justify-content: center; gap: 14px; margin: 18px 0; border: 1px solid var(--panel-accent-border); border-radius: var(--radius-lg); background: radial-gradient(280px 140px at 50% 44%, var(--accent-weak), transparent 72%), linear-gradient(180deg, var(--panel-accent-bg) 0%, var(--panel-accent-bg-2) 100%); color: var(--panel-accent-ink); font-size: 12px; font-weight: 600; box-shadow: none; transition: border-color var(--motion-slow) var(--ease-standard), background var(--motion-slow) var(--ease-standard); }
@@ -59,6 +63,11 @@
 .speech-review blockquote { margin: 10px 0; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: 0 var(--radius-md) var(--radius-md) 0; background: var(--surface-2); color: var(--ink-soft); font-size: 13.5px; line-height: 1.6; }
 .speech-review blockquote + blockquote { border-color: var(--panel-accent-border); border-left-color: var(--accent); background: var(--accent-tint); }
 .speech-review small { display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.speech-mock-part { margin-top: 20px; }
+.speech-part-review { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.speech-part-review h3 { margin: 0 0 6px; }
+.speech-part-review p { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.65; }
+.speech-part-review small { margin: 8px 0 0; }
 .speech-ratings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 14px 0 0; }
 .speech-ratings div { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
 .speech-ratings dt { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--subtle-ink); font-size: 12px; font-weight: 600; }

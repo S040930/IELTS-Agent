@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@breezystack/lamejs": "1.2.7",
     "@neondatabase/serverless": "1.2.0",
     "@vercel/blob": "2.8.1",
     "@vercel/functions": "3.9.11",

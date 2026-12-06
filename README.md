@@ -15,10 +15,10 @@
 
 ## AI 用量与费用
 
-登录后打开「设置 → AI 用量与费用」，分开查看当前账号的文本和语音模型用量。费用使用供应商返回的 tokens 按官方人民币单价计算。免费额度、折扣、套餐和单独计费项目以供应商账单为准。
+登录后打开「设置 → AI 用量与费用」，分开查看当前账号的文本和语音用量。费用使用供应商返回的 tokens 按官方人民币单价计算。免费额度、折扣、套餐和单独计费项目以供应商账单为准。
 
 - 每日计划和 AI 导师读取 DeepSeek 响应的输入、输出和缓存用量。官方 DeepSeek V4.1 Flash 按响应中的创建时间选择费率，时间字段缺失时使用服务器发起请求的时间。北京时间周一至周五（法定节假日除外）09:00–12:00、14:00–18:00 为高峰，其余时间为空闲。节假日表覆盖该费率生效后的 2026 年和 2027 年；后续年份需按公布的日历更新，遇到无法确定节假日的峰时窗口只记录 tokens。[DeepSeek 官方定价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
-- 实时口语读取百炼 WebRTC `response.done` 的音频输入、音频输出和文本用量。按 `qwen3.8-omni-flash-realtime` 北京或新加坡费率计算，同一语音调用的计费文本归入语音费用。浏览器转报事件，连接中断时可能漏记。[百炼官方定价](https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash-realtime)
+- 实时口语读取百炼 WebRTC `response.done` 的音频输入、音频输出和文本用量。模考结束后的整场原声终评读取非实时 Omni 响应的 `prompt_tokens`、`completion_tokens`、`prompt_tokens_details.audio_tokens` 与 `cached_tokens`。两者都按对应地域费率归入语音费用；同一 `requestId` 的终评重试不重复记账。浏览器转报实时事件，连接中断时可能漏记。[百炼官方定价](https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash-realtime)
 - 已有历史 tokens 继续保留。旧美元金额、缺少必要用量字段或适用费率的记录均不计入人民币累计金额。
 
 ## Vercel 云端部署
@@ -43,23 +43,26 @@
 
 在「口语练习」选择分段和话题，点「播放口语演示」可观看完整示例。九个话题均附本地双人配音、动态字幕和示例复盘，可暂停、重播或静音。演示无需百炼密钥或麦克风，结果仅在本次页面展示。
 
-在「完整模考」可启动三段口语模考。同一位 AI 考官通过一通 WebRTC 通话主持三段，考后生成四项评分、口语预估分及分段转写，并保存为当前账号的一条复盘。单项练习和模考均可在保存失败后重试同一份复盘。
+在「完整模考」可启动三段口语模考。考前先播放本地试音并检查麦克风。同一位 AI 考官通过一通 WebRTC 通话主持三段，Part 1 和 Part 3 只听题、不显示实时字幕，Part 2 只显示题卡且不加倒计时。正式作答的原声由同源 `AudioWorklet` 按轮采集，并在 Worker 内实时编码为 24 kHz、32 kbps 单声道 MP3；原始 PCM 编码后立即释放。考官结束语播完、最多等待 4 秒末段转写后，页面把整场压缩音频与转写清单一次提交到 `/api/speaking/mock/assessment`，由非实时 `qwen3.8-omni-flash` 完整回听三个 Part，生成四项评分、口语预估分、分 Part 点评及分段转写，并保存为当前账号的一条复盘。压缩音频只在内存中暂存，不写入历史；终评失败时可重试终评或只保存转写，历史保存失败只重送 JSON。单项练习保持原有实时评分流程。
 
-当季题库由登录后的 `/api/speaking/topics` 按需读取。更新 `server/content/speaking-bank.ts` 及其分段数据可切换考季。Part 2 题卡和对应的 Part 3 讨论题共用一份题卡记录。
+当季题库由登录后的 `/api/speaking/topics` 按需读取。更新 `server/content/speaking-bank.ts` 及其分段数据可切换考季。Part 2 题卡写有三条提示和一条完整的结尾说明；Part 3 与同一张题卡共用记录，每张题卡提供两组各三道递进讨论题。
 
 本机在项目根目录的 `.env` 设置以下配置（模型和音色可选）。Vercel 使用同名的服务端环境变量，修改后重新部署。口语和文字 AI 导师分别配置。
 
 ```dotenv
 DASHSCOPE_API_KEY=你的百炼密钥
-IELTS_REALTIME_HOST=你的业务空间ID.cn-beijing.maas.aliyuncs.com
-# 新加坡地域使用 你的业务空间ID.ap-southeast-1.maas.aliyuncs.com
+# 本机可用北京地域；Vercel 部署必须使用新加坡地域：
+IELTS_REALTIME_HOST=你的业务空间ID.ap-southeast-1.maas.aliyuncs.com
 IELTS_SPEAKING_MODEL=qwen3.8-omni-flash-realtime
 IELTS_SPEAKING_VOICE=Tina
 # 可选：由浏览器使用短期凭据直接交换 SDP；默认 proxy
 IELTS_SPEAKING_CONNECTION=direct
+# 可选：考后整场原声终评
+IELTS_SPEAKING_ASSESSMENT_MODEL=qwen3.8-omni-flash
+IELTS_SPEAKING_REASONING_EFFORT=medium
 ```
 
-`IELTS_SPEAKING_MODEL` 可覆盖默认模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。从百炼控制台复制与密钥同地域的业务空间域名，并开通对应模型。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。WebRTC 媒体走 UDP；如果浏览器安装了拦截 WebRTC 的扩展、开启了代理/VPN，或网络禁止 UDP，SDP 交换仍会成功，但 ICE 连通性检查会失败。请关闭相关扩展或代理后重试。
+`IELTS_SPEAKING_MODEL` 可覆盖实时模型，留空使用 `qwen3.8-omni-flash-realtime`；`IELTS_SPEAKING_VOICE` 可切换音色，留空使用 `Tina`，可选音色以百炼控制台的模型页为准。`IELTS_SPEAKING_ASSESSMENT_MODEL` 与 `IELTS_SPEAKING_REASONING_EFFORT` 分别覆盖终评模型和思考强度，默认 `qwen3.8-omni-flash` / `medium`；思考强度只接受 `none`、`low`、`medium`、`high`、`xhigh`，其他值回退到 `medium`。终评请求体上限 4 MB，服务端 120 秒、浏览器 140 秒超时，Vercel 函数 `maxDuration` 为 180 秒。从百炼控制台复制与密钥同地域的业务空间域名，并开通对应模型。Vercel Function 出口无法连接百炼北京实时 NLB（`cn-beijing.maas.aliyuncs.com` 在 hkg1/sin1/hnd1 均连接超时），云端部署请使用 `ap-southeast-1` 业务空间；本机不受影响。通过 HTTPS 或本机 localhost / 127.0.0.1 打开网页并允许麦克风。后端为浏览器转发 SDP 握手，浏览器与模型直接交换音频。历史复盘仅由当前账号访问，应用只保存文字。WebRTC 媒体走 UDP；如果浏览器安装了拦截 WebRTC 的扩展、开启了代理/VPN，或网络禁止 UDP，SDP 交换仍会成功，但 ICE 连通性检查会失败。请关闭相关扩展或代理后重试。
 
 `IELTS_SPEAKING_CONNECTION=direct` 启用临时 Key 直连：已登录客户端向 `POST /api/speaking/connection` 申请凭据，后端调用当前业务空间的 `/api/v1/tokens?expire_in_seconds=60`，客户端随后向 Qwen 直接发送 SDP。长期 Key 仅留在服务器；临时 Key 只用于当前握手，不写入缓存或日志。每账号每 15 分钟最多申请 20 次，限流保存在数据库中；直连会话仍绑定账号并上报用量。未设置或设为 `proxy` 时沿用服务端 SDP 代理。新前端遇到旧后端的 404 会使用代理；已经开始的直连失败不会自动重复创建会话。
 

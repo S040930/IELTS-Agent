@@ -4,9 +4,9 @@ import type { LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
 import type { CoachQuestion } from "../shared/coach.js";
-import type { SpeakingSessionRecord, SpeakingSessionSummary, SpeakingTopicBank } from "../shared/speaking.js";
+import { parseMockAssessmentResult, type MockAssessmentResult, type SpeakingSessionRecord, type SpeakingSessionSummary, type SpeakingTopicBank } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
-import type { ActivityMode, AnswerDraft, AttemptResult, BootstrapData, CoachMessage, PublicActivity } from "../shared/domain.js";
+import type { ActivityMode, AnswerDraft, AttemptResult, BootstrapData, CoachMessage, PublicActivity, SectionAttemptSummary } from "../shared/domain.js";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly applied = false) {
@@ -36,6 +36,9 @@ const REQUEST_DEADLINE_MS = 30_000;
 // so the client deadline has to sit well beyond it or a slow-but-successful reply is
 // aborted here while the server still commits it.
 const COACH_DEADLINE_MS = 90_000;
+// The server spends up to 120 秒 on the full-recording assessment; leave room for
+// upload and response transfer so a slow-but-successful review is not aborted.
+const SPEAKING_ASSESSMENT_DEADLINE_MS = 140_000;
 
 // AbortSignal.any needs Safari 17.4+; build the same "deadline or caller cancel" signal
 // with AbortController so older iOS WebViews keep working.
@@ -99,6 +102,10 @@ export const api = {
   speakingHistory: () => request<{ sessions: SpeakingSessionSummary[]; configurationError: string | null }>("/api/speaking/sessions"),
   speakingRecord: (id: string) => request<SpeakingSessionRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),
   saveSpeaking: (record: SpeakingSessionRecord) => request<{ id: string }>("/api/speaking/sessions", { method: "POST", body: JSON.stringify(record) }),
+  assessSpeakingMock: (formData: FormData, signal?: AbortSignal) =>
+    request<MockAssessmentResult>("/api/speaking/mock/assessment", { method: "POST", body: formData, signal },
+      body => parseMockAssessmentResult(body) !== null, SPEAKING_ASSESSMENT_DEADLINE_MS),
+  deleteSpeaking: (id: string) => request<{ ok: true }>("/api/speaking/sessions/" + encodeURIComponent(id), { method: "DELETE" }),
   async speakingOffer(sdp: string, signal: AbortSignal): Promise<{ answer: string; callId: string | null; voice: string | null }> {
     let config: SpeakingConnectionConfig;
     try { config = await request<SpeakingConnectionConfig>("/api/speaking/connection", { method: "POST", body: "{}", signal }); }
@@ -162,6 +169,10 @@ export const api = {
   prepareMock: (section: "reading" | "listening") => request<{ activity: PublicActivity }>("/api/mock/prepare", { method: "POST", body: JSON.stringify({ section }) }),
   startMock: (section: "reading" | "listening", mockId: string, audioDurationsSeconds: number[] = []) =>
     request<{ draft: AnswerDraft; activity: PublicActivity; mode: "mock" }>("/api/mock/start", { method: "POST", body: JSON.stringify({ section, mockId, audioDurationsSeconds }) }),
+  sectionRecords: (section: "reading" | "listening", signal?: AbortSignal) => request<{ records: SectionAttemptSummary[] }>(`/api/${section}/records`, { signal }),
+  listeningRecords: (signal?: AbortSignal) => request<{ records: SectionAttemptSummary[] }>("/api/listening/records", { signal }),
+  readingRecords: (signal?: AbortSignal) => request<{ records: SectionAttemptSummary[] }>("/api/reading/records", { signal }),
+  deleteAttempt: (attemptId: string) => bootstrapRequest("/api/attempts/" + encodeURIComponent(attemptId), { method: "DELETE" }),
   resumeAttempt: (attemptId: string) => request<{ draft?: AnswerDraft; result?: AttemptResult; activity?: PublicActivity }>("/api/attempts/" + encodeURIComponent(attemptId)),
   saveDraft: (attemptId: string, answers: Record<string, string>, questionTimeSeconds: Record<string, number> | undefined, revision: number, keepalive = false) => request<{ draft: AnswerDraft }>("/api/attempts/" + attemptId + "/draft", { method: "PATCH", body: JSON.stringify({ answers, questionTimeSeconds, revision }), keepalive }),
   submit: (attemptId: string, answers: Record<string, string>, questionTimeSeconds?: Record<string, number>) => request<{ result: AttemptResult }>("/api/attempts/" + attemptId + "/submit", { method: "POST", body: JSON.stringify({ answers, questionTimeSeconds }) }),

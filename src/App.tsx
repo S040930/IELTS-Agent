@@ -20,10 +20,13 @@ import { buttonOrigin, clearSharedElements, createMotionController, reducedMotio
 import { HomeProgress, useCompletionFeedback, type CompletedTask } from "./components/home-feedback.js";
 import { usePresence } from "./components/use-presence.js";
 import { useToastPresence } from "./components/use-toast-presence.js";
+import { ConfirmDeleteDialog, type DeleteRecordRequest } from "./components/ConfirmDeleteDialog.js";
+import { SectionRecordsPage } from "./components/ListeningRecordsPage.js";
 
 const SpeakingPage = lazy(() => import("./components/SpeakingPage.js").then(({ SpeakingPage }) => ({ default: SpeakingPage })));
+const SpeakingRecordsPage = lazy(() => import("./components/SpeakingRecordsPage.js").then(({ SpeakingRecordsPage }) => ({ default: SpeakingRecordsPage })));
 
-type Page = "speaking" | "speaking-mock" | "home" | "listening" | "reading" | "mock" | "review" | "profile" | "settings" | "workspace" | "preparation";
+type Page = "speaking" | "speaking-records" | "speaking-mock" | "home" | "listening" | "listening-records" | "reading" | "reading-records" | "mock" | "review" | "profile" | "settings" | "workspace" | "preparation";
 type CoachLine = { role: "user" | "assistant"; text: string; id: string };
 type NavTone = "accent" | "listening" | "reading" | "speaking" | "mock" | "review" | "neutral";
 type NavItem = { page: Page; labelKey: MessageKey; icon: IconName; tone: NavTone };
@@ -60,7 +63,7 @@ const themeOptions: Array<{ value: ThemeMode; labelKey: MessageKey; icon: IconNa
 /* ===== hash 路由 =====
    应用内导航通过 navigate 更新状态，并写入不会触发 hashchange 的历史记录；
    hashchange 只作为浏览器侧（后退/前进/深链）的唯一入口。 */
-const routablePages: ReadonlySet<string> = new Set(["home", "listening", "reading", "speaking", "speaking-mock", "mock", "review", "profile", "settings", "workspace", "preparation"]);
+const routablePages: ReadonlySet<string> = new Set(["home", "listening", "listening-records", "reading", "reading-records", "speaking", "speaking-records", "speaking-mock", "mock", "review", "profile", "settings", "workspace", "preparation"]);
 const parseHash = (hash: string): Page | undefined => {
   const name = hash.replace(/^#\/?/, "").split("/")[0];
   return routablePages.has(name) ? name as Page : undefined;
@@ -138,6 +141,8 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState("");
+  const [deleteRequest, setDeleteRequest] = useState<DeleteRecordRequest>();
+  const [deletingAttemptId, setDeletingAttemptId] = useState("");
   const [bootToken, setBootToken] = useState(0);
   const [exitPromptToken, setExitPromptToken] = useState(0);
   const speakingExit = useRef<(() => boolean) | null>(null);
@@ -440,13 +445,14 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
   }, [perform, applyData]);
 
   const openAttempt = useCallback(async (attemptId: string) => {
+    const returnPage = pageRef.current === "workspace" ? "home" : pageRef.current;
     setPendingAttempt(attemptId);
     const value = await perform(() => api.resumeAttempt(attemptId));
     setPendingAttempt("");
     if (!value?.result || !value.activity) return;
     const { activity, result } = value;
     navigate("workspace", { change: () => {
-      setWorkspaceReturnPage("profile");
+      setWorkspaceReturnPage(returnPage);
       setSession({ activity, draft: result, result });
       setQuestionId(activity.questions[0]?.id ?? "");
       setToast("");
@@ -454,6 +460,26 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
       setCoachLines([]);
     } });
   }, [navigate, perform]);
+
+  const confirmDeleteAttempt = useCallback(async () => {
+    if (!deleteRequest || deletingAttemptId) return;
+    const target = deleteRequest;
+    setDeletingAttemptId(target.id);
+    const updated = await perform(() => api.deleteAttempt(target.id), (next) => {
+      applyData(next);
+      try {
+        if (localStorage.getItem(activeAttemptKey) === target.id) localStorage.removeItem(activeAttemptKey);
+        localStorage.removeItem("ielts-exam-clock-" + target.id);
+        localStorage.removeItem("ielts-exam-flags-" + target.id);
+        localStorage.removeItem("ielts-exam-part-" + target.id);
+        localStorage.removeItem("ielts-exam-annotations-v1:" + target.id);
+      } catch { /* storage is optional */ }
+      target.onDeleted?.();
+      setToast(t("toast.recordDeleted"));
+    });
+    setDeletingAttemptId("");
+    if (updated) setDeleteRequest(undefined);
+  }, [activeAttemptKey, applyData, deleteRequest, deletingAttemptId, perform]);
 
   const confirmPlanProposal = useCallback(async (id: string) => {
     await perform(() => api.confirmPlanProposal(id), (updated) => {
@@ -579,7 +605,7 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
       {navGroups.map((group) => <div className="nav-group" key={group.id}>
         <p className="nav-group-label" id={"nav-group-" + group.id}>{t(group.labelKey)}</p>
         <nav className="nav-list" aria-labelledby={"nav-group-" + group.id}>
-          {group.items.map((item) => <NavButton key={item.page} item={item} active={(page === "speaking-mock" ? "mock" : page) === item.page} badge={item.page === "review" && data.dueReviews > 0 ? (data.dueReviews > 9 ? "9+" : String(data.dueReviews)) : undefined} onClick={() => navigate(item.page, { change: () => setCoachOpen(false) })} />)}
+          {group.items.map((item) => <NavButton key={item.page} item={item} active={(page === "speaking-mock" ? "mock" : page === "listening-records" ? "listening" : page === "reading-records" ? "reading" : page === "speaking-records" ? "speaking" : page) === item.page} badge={item.page === "review" && data.dueReviews > 0 ? (data.dueReviews > 9 ? "9+" : String(data.dueReviews)) : undefined} onClick={() => navigate(item.page, { change: () => setCoachOpen(false) })} />)}
         </nav>
       </div>)}
       <div className="rail-account">
@@ -592,18 +618,23 @@ function LearningApp({ account, onAvatarChange }: { account: Account; onAvatarCh
     <main className="page-main" key={page} data-transitioned={transitionedPage === page ? "" : undefined}>
       {railHidden && <div className="rail-toolbar"><button className="rail-expand" type="button" aria-label={t("nav.expandSidebar")} title={t("nav.expandSidebar")} onClick={toggleRail}><Icon name="menu" size={18} /></button></div>}
       {page === "home" && <HomePage data={data} today={today} tasks={todayTasks} completedTask={completedTask} pageMoving={pageMoving} onCompletion={consumeCompletedTask} onPage={navigate} onTask={startTask} onActivity={(id) => void startActivity(id)} onLock={(task) => void perform(() => api.updatePlan(task.id, { locked: !task.locked }), (updated) => { applyData(updated); setToast(task.locked ? t("toast.taskUnlocked") : t("toast.taskLocked")); })} onAttempt={(id) => void openAttempt(id)} pendingAttempt={pendingAttempt} onSetup={() => { navigate("profile"); window.scrollTo({ top: 0, behavior: "instant" }); }} busy={busy} onConfirmProposal={confirmPlanProposal} onDismissProposal={dismissPlanProposal} onRetryProposal={retryPlanProposal} />}
-      {(page === "reading" || page === "listening") && <LibraryPage section={page} data={data} onStart={(id, sharedName) => void startActivity(id, "practice", undefined, undefined, undefined, sharedName)} />}
+      {(page === "reading" || page === "listening") && <LibraryPage section={page} data={data} recordCount={data.attempts.filter((item) => item.pluginId === page).length} onViewRecords={() => navigate(page === "reading" ? "reading-records" : "listening-records")} onStart={(id, sharedName) => void startActivity(id, "practice", undefined, undefined, undefined, sharedName)} />}
+      {(page === "listening-records" || page === "reading-records") && <SectionRecordsPage section={page === "reading-records" ? "reading" : "listening"} busy={busy} pendingAttempt={pendingAttempt} deletingAttemptId={deletingAttemptId} onBack={() => navigate(page === "reading-records" ? "reading" : "listening")} onOpenAttempt={(id) => void openAttempt(id)} onRequestDelete={setDeleteRequest} />}
       {(page === "speaking" || page === "speaking-mock") && <Suspense fallback={<p className="loading-caption" role="status">{t("loading.openingSpace")}</p>}>
-        <SpeakingPage key={page} onExitMock={page === "speaking-mock" ? () => navigate("mock") : undefined} exitGuard={speakingExit} />
+        <SpeakingPage key={page} onExitMock={page === "speaking-mock" ? () => navigate("mock") : undefined} exitGuard={speakingExit} onViewRecords={page === "speaking" ? () => navigate("speaking-records") : undefined} onNotify={(message) => setToast(message)} />
+      </Suspense>}
+      {page === "speaking-records" && <Suspense fallback={<p className="loading-caption" role="status">{t("loading.openingSpace")}</p>}>
+        <SpeakingRecordsPage onBack={() => navigate("speaking")} onNotify={(message) => setToast(message)} />
       </Suspense>}
       {page === "mock" && <MockPage data={data} onStart={(section) => void startMock(section)} onSpeaking={() => navigate("speaking-mock")} busy={busy} />}
       {page === "review" && <ReviewPage data={data} onStart={(id, ids) => void startActivity(id, "review", undefined, ids)} />}
-      {page === "profile" && <ProfilePage data={data} onAttempt={(id) => void openAttempt(id)} busy={busy} error={error} onSave={saveProfile} pendingAttempt={pendingAttempt} />}
+      {page === "profile" && <ProfilePage data={data} onAttempt={(id) => void openAttempt(id)} onRequestDelete={setDeleteRequest} onViewReadingRecords={() => navigate("reading-records")} onViewListeningRecords={() => navigate("listening-records")} busy={busy} error={error} onSave={saveProfile} pendingAttempt={pendingAttempt} deletingAttemptId={deletingAttemptId} />}
       {page === "settings" && <SettingsPage account={account} onAvatarChange={onAvatarChange} onLogout={() => void logout()} themeMode={themeMode} onThemeChange={selectTheme} />}
       {page === "preparation" && preparation && <ExamPreparation key={preparation.activity.id} preparation={preparation} busy={busy} onBack={() => navigate(workspaceReturnPage, { change: () => { setPreparation(undefined); setError(""); } })} onStart={launchPreparation} />}
       {page === "workspace" && session && <WorkspacePage activeAttemptKey={activeAttemptKey} session={session} plugin={data.plugins.find((item) => item.section === session.activity.pluginId)} skillLabels={data.skillLabels} busy={busy} submitting={submitting} error={error} onBack={goHome} onAnswer={(answers) => setSession((current) => current ? { ...current, draft: { ...current.draft, answers } } : current)} onQuestion={setQuestionId} onSubmit={submit} onCoach={() => { setCoachOpen(true); void loadHistory(); }} onCause={(qid, tag, cause) => confirmCause(session.draft.attemptId, qid, tag, cause)} onAudioInterrupted={(reason) => { if (session.draft.mode === "mock") setSession((current) => current ? { ...current, draft: { ...current.draft, interruption: reason } } : current); }} exitPromptToken={exitPromptToken} />}
     </main>
 
+    {deleteRequest && <ConfirmDeleteDialog request={deleteRequest} deleting={deletingAttemptId === deleteRequest.id} onCancel={() => { if (!deletingAttemptId) setDeleteRequest(undefined); }} onConfirm={() => void confirmDeleteAttempt()} />}
     {coachPresence.mounted && session && currentQuestion && <CoachDrawer key={session.draft.attemptId} activity={session.activity} question={currentQuestion} draft={session.draft} result={session.result} data={data} lines={coachLines} loading={coachLoading} error={coachError} leaving={coachPresence.leaving} onClose={() => setCoachOpen(false)}
       onSend={(message) => void sendCoach({ requestId: crypto.randomUUID(), conversationId: coachKey(session.draft.attemptId), attemptId: session.draft.attemptId, activityId: session.activity.id, questionId: currentQuestion.id, message })}
       onRetry={retryQuestion ? () => void sendCoach(retryQuestion) : undefined} />}
@@ -756,7 +787,7 @@ function ReviewPage({ data, onStart }: { data: BootstrapData; onStart: (activity
     {groups.length ? <div className="review-list entrance">{groups.map(([id, items]) => <article className="review-card" key={id}><span className={"icon-tile md tone-" + (items[0]!.pluginId === "reading" ? "reading" : "listening")}><Icon name={items[0]!.pluginId === "reading" ? "book" : "headphones"} size={17} /></span><div><span className="sample-label">{t("review.dueGroup", { section: sectionLabel(items[0]!.pluginId), count: items.length })}</span><h2>{items[0]!.prompt}</h2><p>{t("review.lastResultLabel")}{items[0]!.lastResult === "correct" ? t("review.lastCorrect") : t("review.lastRetry")} · <span className={"review-streak" + (items[0]!.streak >= 3 ? " is-milestone" : "")}>{t("review.streak", { count: items[0]!.streak })}</span></p></div><button className="button button-outline button-small" onClick={() => onStart(id, items.map((item) => item.questionId))}>{t("review.start")} <Icon name="arrow" size={14} /></button></article>)}</div> : <div className="empty-state is-clear"><Icon name="circle-check" /><h2>{t("review.emptyTitle")}</h2><p>{t("review.emptyBody")}</p></div>}
   </div>;
 }
-function LibraryPage({ section, data, onStart }: { section: "reading" | "listening"; data: BootstrapData; onStart: (id: string, sharedName?: string) => void }) {
+function LibraryPage({ section, data, recordCount = 0, onViewRecords, onStart }: { section: "reading" | "listening"; data: BootstrapData; recordCount?: number; onViewRecords?: () => void; onStart: (id: string, sharedName?: string) => void }) {
   const activities = useMemo(() => data.activities.filter((item) => item.pluginId === section), [data.activities, section]);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -775,8 +806,17 @@ function LibraryPage({ section, data, onStart }: { section: "reading" | "listeni
   const resetFilters = () => { setPart(0); setLevel(0); setQuery(""); searchInputRef.current?.focus(); };
   return <div className="page-content library-page">
     <header className="library-heading">
-      <span className={"icon-tile md tone-" + section}><Icon name={section === "reading" ? "book" : "headphones"} size={19} /></span>
-      <h1>{t("library.heading", { section: sectionLabel(section) })}</h1>
+      <div className="library-heading-title">
+        <span className={"icon-tile md tone-" + section}><Icon name={section === "reading" ? "book" : "headphones"} size={19} /></span>
+        <h1>{t("library.heading", { section: sectionLabel(section) })}</h1>
+      </div>
+      {onViewRecords && (
+        <button type="button" className="button button-outline button-small library-records-button" onClick={onViewRecords}>
+          <Icon name="file" size={14} />
+          <span>{t("library.viewListeningRecords")}</span>
+          {recordCount > 0 && <span className="small-count">{recordCount}</span>}
+        </button>
+      )}
     </header>
     <div className="library-toolbar">
       <div className="search-field">
@@ -827,13 +867,17 @@ function LibraryPage({ section, data, onStart }: { section: "reading" | "listeni
       </>}
   </div>;
 }
-function ProfilePage({ data, onAttempt, busy, error, onSave, pendingAttempt }: {
+function ProfilePage({ data, onAttempt, onRequestDelete, onViewReadingRecords, onViewListeningRecords, busy, error, onSave, pendingAttempt, deletingAttemptId }: {
   data: BootstrapData;
   onAttempt: (id: string) => void;
+  onRequestDelete: (request: DeleteRecordRequest) => void;
+  onViewReadingRecords: () => void;
+  onViewListeningRecords: () => void;
   busy: boolean;
   error: string;
   onSave: (value: Omit<BootstrapData["profile"], "id" | "updatedAt">) => Promise<boolean>;
   pendingAttempt: string;
+  deletingAttemptId: string;
 }) {
   const [{ value: form, saved }, updateForm] = useReducer(goalFormReducer, { value: data.profile, dirty: false, saved: false });
   useEffect(() => {
@@ -848,6 +892,8 @@ function ProfilePage({ data, onAttempt, busy, error, onSave, pendingAttempt }: {
 
   const total = data.attempts.reduce((sum, item) => sum + item.total, 0);
   const correct = data.attempts.reduce((sum, item) => sum + item.score, 0);
+  const hasReadingAttempts = data.attempts.some((item) => item.pluginId === "reading");
+  const hasListeningAttempts = data.attempts.some((item) => item.pluginId === "listening");
   return <div className="page-content"><PageHeader eyebrow="Profile" title={t("profile.title")} subtitle={t("profile.subtitle")} />
     <section className="profile-form profile-edit learning-goals" aria-labelledby="learning-goals-title">
       <div><h2 id="learning-goals-title">{t("profile.goals")}</h2><p className="profile-note">{t("profile.goalsNote")}</p></div>
@@ -857,8 +903,29 @@ function ProfilePage({ data, onAttempt, busy, error, onSave, pendingAttempt }: {
     <section className="profile-evidence"><div className="section-heading"><h2>{t("profile.evidence")}</h2><span className="mode-pill">{t("profile.freshFirst")}</span></div>
       {data.evidence.length ? <div className="evidence-list">{data.evidence.map((item) => <article className="evidence-row" key={item.pluginId + ":" + item.skillTag}><strong>{skillName(data.skillLabels, item.skillTag)}</strong><span>{t("profile.evidenceMeta", { section: sectionLabel(item.pluginId), correct: item.recentIndependentCorrect ?? 0, samples: item.recentIndependentSamples ?? 0, hinted: item.recentHinted ?? 0 })}</span><div className="evidence-meter"><i style={{ width: percent(item.recentIndependentCorrect ?? 0, item.recentIndependentSamples ?? 0) + "%" }} /></div><span className="confidence">{item.evidenceStatus === "insufficient" ? t("profile.insufficient") : confidenceLabel(item.confidence)}{item.userConfirmedCause ? " · " + causeLabel(item.userConfirmedCause) : ""}</span></article>)}</div> : <div className="empty-callout"><Icon name="chart" /><div className="empty-callout-copy"><strong>{t("profile.emptyEvidence")}</strong><p>{t("profile.emptyEvidenceNote")}</p></div></div>}
     </section>
-    <section className="profile-attempts"><div className="section-heading"><h2>{t("profile.recentAttempts")}</h2><span className="small-count">{t("profile.submittedCount", { count: data.attempts.length })}</span></div>
-      {data.attempts.length ? <div className="attempt-list">{data.attempts.map((item) => <div className="attempt-row" key={item.attemptId}><span className={"icon-tile sm tone-" + (item.pluginId === "reading" ? "reading" : "listening")}><Icon name={item.pluginId === "reading" ? "book" : "headphones"} size={15} /></span><span className="attempt-date">{new Date(item.submittedAt).toLocaleDateString(localeTag())}</span><span>{sectionLabel(item.pluginId)} · {modeLabel(item.mode)}</span><strong className="attempt-result">{item.score} / {item.total}</strong><button type="button" className="text-action" onClick={() => onAttempt(item.attemptId)} disabled={busy}>{pendingAttempt === item.attemptId ? t("home.opening") : t("home.viewReview")}</button></div>)}</div> : <div className="empty-state compact-empty"><Icon name="file" /><h2>{t("profile.emptyAttempts")}</h2><p>{t("profile.emptyAttemptsNote")}</p></div>}
+    <section className="profile-attempts"><div className="section-heading"><h2>{t("profile.recentAttempts")}</h2><div className="inline-actions">{hasReadingAttempts && <button type="button" className="text-action" onClick={onViewReadingRecords}>{t("profile.viewReadingRecords")} <Icon name="arrow" size={14} /></button>}{hasListeningAttempts && <button type="button" className="text-action" onClick={onViewListeningRecords}>{t("profile.viewListeningRecords")} <Icon name="arrow" size={14} /></button>}<span className="small-count">{t("profile.submittedCount", { count: data.attempts.length })}</span></div></div>
+      {data.attempts.length ? <div className="attempt-list">{data.attempts.map((item) => {
+        const isReading = item.pluginId === "reading";
+        const isDeleting = deletingAttemptId === item.attemptId;
+        const label = sectionLabel(item.pluginId) + " · " + modeLabel(item.mode);
+        const dateText = new Date(item.submittedAt).toLocaleDateString(localeTag());
+        return <div className="attempt-row" key={item.attemptId}>
+          <span className={"icon-tile sm tone-" + (isReading ? "reading" : "listening")}><Icon name={isReading ? "book" : "headphones"} size={15} /></span>
+          <span className="attempt-date">{dateText}</span>
+          <span>{label}</span>
+          <strong className="attempt-result">{item.score} / {item.total}</strong>
+          <div className="attempt-actions">
+            <button type="button" className="text-action" onClick={() => onAttempt(item.attemptId)} disabled={busy || isDeleting}>{pendingAttempt === item.attemptId ? t("home.opening") : t("home.viewReview")}</button>
+            <button type="button" className="icon-danger-button" aria-label={t(isReading ? "readingRecords.deleteAria" : "listeningRecords.deleteAria", { title: label })} title={t("listeningRecords.delete")} disabled={busy || isDeleting} onClick={() => onRequestDelete({
+              id: item.attemptId,
+              title: label,
+              summary: `${item.score} / ${item.total} · ${dateText}`,
+              confirmTitle: t(isReading ? "readingRecords.confirmTitle" : "listeningRecords.confirmTitle"),
+              confirmBody: t(isReading ? "readingRecords.confirmBody" : "listeningRecords.confirmBody"),
+            })}><Icon name="trash" size={14} /></button>
+          </div>
+        </div>;
+      })}</div> : <div className="empty-state compact-empty"><Icon name="file" /><h2>{t("profile.emptyAttempts")}</h2><p>{t("profile.emptyAttemptsNote")}</p></div>}
     </section>
   </div>;
 }

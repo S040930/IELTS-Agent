@@ -70,6 +70,7 @@ const english: Record<string, string> = {
   "目标已保存，但学习空间暂时刷新失败。请重新加载核对状态。": "Goals were saved, but the learning workspace couldn't refresh. Reload to check the state.",
   "方案处理结果已保存，但学习空间暂时刷新失败。请重新加载核对状态。": "The proposal result was saved, but the learning workspace couldn't refresh. Reload to check the state.",
   "任务状态已保存，但学习空间暂时刷新失败。请重新加载核对状态。": "The task state was saved, but the learning workspace couldn't refresh. Reload to check the state.",
+  "删除练习记录已保存，但学习空间暂时刷新失败。请重新加载核对状态。": "The practice record was deleted, but the learning workspace couldn't refresh. Reload to check the state.",
 
   // Practice attempts
   "练习模式无效。": "Invalid practice mode.",
@@ -118,6 +119,21 @@ const english: Record<string, string> = {
   "百炼未能建立通话，请检查模型是否已开通。": "Bailian couldn't start the call. Check that the model is enabled.",
   "百炼返回的音频会话描述无效。": "Bailian returned an invalid audio session description.",
   "连接百炼超时或网络不可用，请重试。": "Connecting to Bailian timed out or the network is unavailable. Try again.",
+  "提交的评分原声过大，请缩短作答后重试。": "The speaking audio upload is too large. Shorten the answers and try again.",
+  "评分请求为空。": "The assessment request is empty.",
+  "口语终评需要 multipart 表单。": "The speaking assessment requires a multipart form.",
+  "口语终评表单无法解析。": "The speaking assessment form could not be parsed.",
+  "评分音频没有对应的作答编号。": "An audio file has no matching answer ID.",
+  "评分需要至少一段作答原声。": "The assessment needs at least one answer recording.",
+  "口语终评清单无效。": "The speaking assessment manifest is invalid.",
+  "口语终评清单不是有效 JSON。": "The speaking assessment manifest is not valid JSON.",
+  "口语终评超时，请重试。": "The speaking assessment timed out. Try again.",
+  "连接百炼终评服务失败，请重试。": "Connecting to the Bailian assessment service failed. Try again.",
+  "百炼评分服务繁忙，请稍后再试。": "The Bailian assessment service is busy. Try again later.",
+  "百炼评分服务暂时不可用，请稍后重试。": "The Bailian assessment service is temporarily unavailable. Try again later.",
+  "读取口语终评结果失败，请重试。": "Reading the speaking assessment failed. Try again.",
+  "评分服务返回了空响应。": "The assessment service returned an empty response.",
+  "评分服务未返回可用的终评结果。": "The assessment service did not return a usable result.",
   "学习导师暂时无法回复，请稍后重试。": "The study tutor can't reply right now. Please try again later.",
   "导师请求编号无效。": "The tutor request ID is invalid.",
   "找不到当前练习或问题内容为空。": "The current practice could not be found or the question is empty.",
@@ -150,6 +166,11 @@ const english: Record<string, string> = {
 const patterns: Array<[RegExp, (match: RegExpMatchArray) => string]> = [
   [/^请求字段「(.+)」无效。$/, (match) => `The request field "${match[1]}" is invalid.`],
   [/^AI 服务返回 (\d+)(?:：(.+))?$/, (match) => `The AI service returned ${match[1]}${match[2] ? `: ${match[2]}` : ""}.`],
+  [/^缺少作答 (.+) 的音频。$/, (match) => `Answer ${match[1]} is missing its audio.`],
+  [/^作答 (.+) 标记为无音频，但提交了音频文件。$/, (match) => `Answer ${match[1]} is marked without audio but an audio file was submitted.`],
+  [/^作答 (.+) 的音频大小无效。$/, (match) => `The audio size for answer ${match[1]} is invalid.`],
+  [/^作答 (.+) 的音频格式无效。$/, (match) => `The audio format for answer ${match[1]} is invalid.`],
+  [/^作答 (.+) 不是有效的 MP3 音频。$/, (match) => `Answer ${match[1]} is not a valid MP3 recording.`],
 ];
 
 /**

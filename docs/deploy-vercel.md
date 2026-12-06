@@ -24,9 +24,11 @@
    | `IELTS_AI_BASE_URL` | DeepSeek 官方 API 根地址 `https://api.deepseek.com` |
    | `IELTS_AI_MODEL` | 规划与导师使用的模型 `deepseek-flash` |
    | `IELTS_AI_API_KEY` | DeepSeek API 密钥 |
-   | `DASHSCOPE_API_KEY` | 百炼实时口语密钥，可选 |
+   | `DASHSCOPE_API_KEY` | 百炼实时口语与考后终评密钥，可选 |
    | `IELTS_REALTIME_HOST` | 百炼北京或新加坡业务空间域名，可选 |
    | `IELTS_SPEAKING_CONNECTION` | `direct` 下发 60 秒临时 Key 供客户端交换 SDP；默认 `proxy` |
+   | `IELTS_SPEAKING_ASSESSMENT_MODEL` | 考后整场原声终评模型，可选，默认 `qwen3.8-omni-flash` |
+   | `IELTS_SPEAKING_REASONING_EFFORT` | 终评思考强度，可选，默认 `medium`；支持 `none`/`low`/`medium`/`high`/`xhigh` |
 
    所有变量只由 Node Function 读取。两个模型的人民币费率规则见 [AI 用量与费用](../README.md#ai-用量与费用)。旧版美元费率变量无需配置。
 
@@ -62,7 +64,19 @@
 - Node Function 对每次请求创建 Neon 客户端；AI 计划任务使用 Vercel `waitUntil`，前端轮询持久化的提案状态。
 - Vercel 实例不支持运行时热插拔。插件在 `plugins/` 中随 Function 打包；增加插件后重新部署。
 - `/api/*`、`/media/*`、`/plugin-assets/*` 的重写均直接指向 `/api/[...path]`；不要依赖重写后的 `/api/...` 再次匹配重写规则。`functions.excludeFiles` 使用字符串格式。
+- 口语模考终评走 `POST /api/speaking/mock/assessment`，multipart 请求体上限 4 MB，服务端预算 120 秒，浏览器超时 140 秒；`vercel.json` 的 `maxDuration` 为 180 秒并依赖 Fluid Compute。超过上限会返回 413，页面保留转写并提供重试或仅保存转写。
+- `/speaking-recorder-worklet.js` 由 Vite 构建为同源静态脚本，满足 `script-src 'self'`；`@breezystack/lamejs` 的 LGPL 声明随 `/licenses/lamejs-LGPL.txt` 分发。
 - 删除或重建 Neon/Blob 会影响云端档案或内容。把环境变量配置到 Preview 时会与 Production 使用相同资源，若需隔离请分别配置独立数据库和 Blob Store。
+
+## 实时口语地域
+
+Vercel Function 出口无法连接百炼北京实时 NLB。2026-12-05 的生产日志在 hkg1、sin1、hnd1 均为 `UND_ERR_CONNECT_TIMEOUT`（`47.94.20.201:443`、`101.201.58.201:443` 连接超时）；同一域名从本机和新加坡代理直连正常，所以不是密钥、模型或业务空间配置问题。修改 `vercel.json` 的 `regions` 不能解决；`origin/main` 的 direct 模式也不能解决，签发临时 Key 仍要请求同一域名，浏览器直连还会被百炼 SDP 接口的 CORS 预检拦截。
+
+云端请使用百炼新加坡地域：
+
+1. 在百炼控制台切换到新加坡地域，创建或选择业务空间，开通 `qwen3.8-omni-flash-realtime`，并确认可用的音色（默认 `Tina`，不可用时设置 `IELTS_SPEAKING_VOICE`）。
+2. 把该业务空间的域名写入 Vercel 生产环境 `IELTS_REALTIME_HOST`：`<业务空间ID>.ap-southeast-1.maas.aliyuncs.com`，并使用同地域的 `DASHSCOPE_API_KEY`。
+3. 重新部署后，用真实口语模考验证 `/api/speaking/sdp` 返回 200，服务端日志不再出现 `UND_ERR_CONNECT_TIMEOUT`。
 
 ## 本机与云端分离
 

@@ -119,10 +119,17 @@
   .proposal-day li > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .plan-proposal-actions .button { flex: 1 1 auto; }
   .library-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+  .library-toolbar.listening-records-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
   .library-toolbar .search-field { grid-column: 1 / -1; }
   .library-toolbar .search-field input { font-size: 16px; }
   .library-row { grid-template-areas: "title action" "meta meta"; gap: 4px 8px; padding: 12px; }
   .library-open { align-self: start; padding: 3px 4px; }
+  .listening-record-row { grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px 10px; padding: 12px 14px; }
+  .listening-record-row.speaking-record-row { grid-template-columns: 28px minmax(0, 1fr); }
+  .listening-record-row > .icon-tile { grid-row: 1; grid-column: 1; }
+  .listening-record-copy { grid-row: 1; grid-column: 2; }
+  .listening-record-score { grid-row: 1; grid-column: 3; }
+  .listening-record-actions { grid-row: 2; grid-column: 2 / -1; justify-self: start; }
   .mock-card { grid-template-columns: 1fr; gap: 14px; padding: 16px; }
   .mock-card > .button { grid-column: 1; justify-self: start; }
   .review-card { grid-template-columns: 1fr; gap: 12px; padding: 16px; }
@@ -138,7 +145,7 @@
   .attempt-date { grid-row: 2; grid-column: 2; }
   .attempt-row > span:not(.attempt-date):not(.icon-tile) { grid-row: 1; grid-column: 2; }
   .attempt-result { grid-row: 1; grid-column: 3; }
-  .attempt-row .text-action { grid-row: 2; grid-column: 3; justify-self: end; }
+  .attempt-row .text-action, .attempt-row .attempt-actions { grid-row: 2; grid-column: 3; justify-self: end; }
   .cause-fields { grid-template-columns: 1fr; }
   .cause-fields .button { grid-column: auto; justify-self: start; }
   .toast-region { right: 12px; bottom: 16px; }
@@ -174,12 +181,13 @@
   .quick-link:hover .icon-tile { transform: none; }
   .quick-link:hover > svg { color: var(--line-strong); transform: none; }
   .data-stat:hover, .mock-card:hover, .review-card:hover { border-color: var(--line); }
-  .data-stat:hover .icon-tile, .mock-card:hover .icon-tile, .review-card:hover .icon-tile, .attempt-row:hover .icon-tile { transform: none; }
+  .data-stat:hover .icon-tile, .mock-card:hover .icon-tile, .review-card:hover .icon-tile, .attempt-row:hover .icon-tile, .listening-record-row:hover .icon-tile { transform: none; }
   .task-row:hover { background: transparent; }
   .task-row.featured:hover { background: var(--accent-weak); }
-  .library-row:hover, .attempt-row:hover, .speech-history button:hover { background: transparent; }
+  .library-row:hover, .attempt-row:hover, .listening-record-row:hover, .speech-history button:hover { background: transparent; }
   .text-action:hover { color: var(--accent-ink); text-decoration: none; }
   .text-action:hover svg { transform: none; }
+  .record-delete-button:hover, .icon-danger-button:hover { border-color: transparent; background: transparent; color: var(--muted); }
   .scroll-top-button:hover { border-color: var(--line); color: var(--subtle-ink); transform: none; }
   .scroll-top-button:hover svg { transform: none; }
 }

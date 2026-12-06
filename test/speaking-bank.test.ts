@@ -20,16 +20,18 @@ test("the seasonal bank contains complete, distinct English practice material", 
 
   const english = /^[\p{Script=Latin}\p{Number}\p{Punctuation}\p{Zs}]+$/u;
   const uniqueQuestions = new Set<string>();
-  for (const questions of [
-    ...speakingBank.part1.map(group => group.questions),
-    ...speakingBank.cards.map(card => card.discussion),
-  ]) {
-    assert.equal(questions.length, 4);
-    for (const question of questions) {
-      assert.match(question, english);
-      assert.match(question, /\?$/);
-      assert.ok(!uniqueQuestions.has(question), `Duplicate question: ${question}`);
-      uniqueQuestions.add(question);
+  for (const [length, groups] of [
+    [4, speakingBank.part1.map(group => group.questions)],
+    [6, speakingBank.cards.map(card => card.discussion)],
+  ] as const) {
+    for (const questions of groups) {
+      assert.equal(questions.length, length);
+      for (const question of questions) {
+        assert.match(question, english);
+        assert.match(question, /\?$/);
+        assert.ok(!uniqueQuestions.has(question), `Duplicate question: ${question}`);
+        uniqueQuestions.add(question);
+      }
     }
   }
   for (const card of speakingBank.cards) {
@@ -38,10 +40,15 @@ test("the seasonal bank contains complete, distinct English practice material", 
     assert.equal(card.cues.length, 4);
     assert.equal(new Set(card.cues).size, 4);
     for (const cue of card.cues) assert.match(cue, english);
+    assert.match(card.cues[3], /^And explain .+\.$/);
+    for (const cue of card.cues.slice(0, 3)) assert.doesNotMatch(cue, /^And explain /);
+    for (const question of card.discussion) {
+      assert.doesNotMatch(question, /\b(this person|this athlete|this city|this building|this place|this dish|this item|this book|this film|this video|this course|this programme|this trip|this rule|this law|this goal|this object|this job|this message|this party|this skill|this story|this celebration|this interview|this performance|this activity|this spot|this change|this issue|this decision|this occasion|this conversation|this journey|this river|that place|that meeting|that picture|that trip|that day|that setback|that occasion|that view|the two of you|your friend|your home|when you last|when you saw|when you first|when you were|did you|were you|have you)\b/i);
+    }
     assert.ok(!uniqueQuestions.has(card.prompt), `Duplicate prompt: ${card.prompt}`);
     uniqueQuestions.add(card.prompt);
   }
-  assert.equal(uniqueQuestions.size, 711);
+  assert.equal(uniqueQuestions.size, 901);
 });
 
 test("each selected topic supplies its own title, card and questions to practice", () => {
@@ -73,7 +80,9 @@ test("each selected topic supplies its own title, card and questions to practice
 test("a speaking mock draws three distinct interview topics and keeps the cue card with its discussion", () => {
   const draws = [0, 0, 0, 0.999];
   const mock = drawSpeakingMock(speakingBank, () => draws.shift()!);
-  const [first, second, third] = speakingBank.part1;
+  const [first] = speakingBank.part1;
+  const second = speakingBank.part1.find(group => group.id === "p1-mornings")!;
+  const third = speakingBank.part1.find(group => group.id === "p1-tidiness")!;
   const card = speakingBank.cards.at(-1)!;
   assert.equal(mock[1].id, [first.id, second.id, third.id].join("+"));
   const segments = mock[1].segments!;
