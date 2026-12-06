@@ -49,10 +49,23 @@ function SpeakingFeedbackDetails({ feedback, example }: { feedback: SpeakingFeed
 export function SpeakingMockReview({ record }: { record: SpeakingMockRecord }) {
   const { locale } = useI18n();
   const band = record.feedback ? speakingBand(record.feedback) : null;
+  const bandStatus = record.reviewFailure ? "mock.speakingBandFailed"
+    : record.feedback ? "mock.speakingBandInsufficient" : "mock.speakingBandPending";
   return <article className="speech-panel speech-review">
     <header><p className="speech-meta">{dateLabel(record.endedAt)}</p><h2>{t("mock.speakingReview")}</h2></header>
-    <p className="speech-mock-band"><span>{t("mock.speakingBand")}</span> <strong>{band === null ? t("mock.speakingBandPending") : band.toFixed(1)}</strong></p>
-    <SpeakingFeedbackDetails feedback={record.feedback} />
-    {([1, 2, 3] as const).map(part => <Transcript key={part} label={`Part ${part} · ${record.sections[part].title[locale]}`} lines={record.sections[part].lines} />)}
+    <p className="speech-mock-band"><span>{t("mock.speakingBand")}</span> <strong>{band === null ? t(bandStatus) : band.toFixed(1)}</strong></p>
+    {(record.feedback || !record.reviewFailure) && <SpeakingFeedbackDetails feedback={record.feedback} />}
+    {record.reviewFailure && <p role="status">{t(`mock.reviewFailure.${record.reviewFailure}`)}</p>}
+    {record.missingAudioParts?.length ? <p className="speech-notice" role="status">
+      {t("mock.missingAudioParts", { parts: record.missingAudioParts.join(locale === "zh" ? "、" : ", ") })}
+    </p> : null}
+    {([1, 2, 3] as const).map(part => <div key={part} className="speech-mock-part">
+      {record.partReviews?.[part] && <section className="speech-part-review">
+        <h3>{t("mock.partReview", { part })}</h3>
+        <p>{record.partReviews[part].note}</p>
+        <small>{record.partReviews[part].sampleIds.join(" · ")}</small>
+      </section>}
+      <Transcript label={`Part ${part} · ${record.sections[part].title[locale]}`} lines={record.sections[part].lines} />
+    </div>)}
   </article>;
 }

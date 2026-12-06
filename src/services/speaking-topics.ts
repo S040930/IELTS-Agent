@@ -28,9 +28,9 @@ export const parts: Record<SpeakingPart, { titleKey: MessageKey; topics: Speakin
     { titleKey: "speaking.topic.afternoons", demo: "afternoons", prompt: "What do you like doing on a free afternoon?" },
   ] },
   2: { titleKey: "speaking.part2.title", topics: [
-    { titleKey: "speaking.topic.quietPlace", demo: "quiet-place", prompt: "Describe a quiet place you like to visit.", cues: ["Where it is", "When you go there", "What you do there", "Why you enjoy spending time there"] },
-    { titleKey: "speaking.topic.firstTry", demo: "first-try", prompt: "Describe a time you tried something new.", cues: ["What you tried", "Who was with you", "What happened", "How you felt afterwards"] },
-    { titleKey: "speaking.topic.gift", demo: "gift", prompt: "Describe a gift that meant a lot to you.", cues: ["What it was", "Who gave it to you", "When you received it", "Why it was special"] },
+    { titleKey: "speaking.topic.quietPlace", demo: "quiet-place", prompt: "Describe a quiet place you like to visit.", cues: ["Where it is", "When you go there", "What you do there", "And explain why you enjoy spending time there."] },
+    { titleKey: "speaking.topic.firstTry", demo: "first-try", prompt: "Describe a time you tried something new.", cues: ["What you tried", "Who was with you", "What happened", "And explain how you felt afterwards."] },
+    { titleKey: "speaking.topic.gift", demo: "gift", prompt: "Describe a gift that meant a lot to you.", cues: ["What it was", "Who gave it to you", "When you received it", "And explain why it was special."] },
   ] },
   3: { titleKey: "speaking.part3.title", topics: [
     { titleKey: "speaking.topic.publicSpace", demo: "public-space", prompt: "Some cities are turning car parks into public squares. How might this change life for residents?" },
@@ -67,7 +67,7 @@ export function drawSpeakingMock(bank: SpeakingTopicBank, random = Math.random):
   const first = opening.length
     ? opening[Math.floor(random() * opening.length)]
     : pool[Math.floor(random() * pool.length)];
-  const remaining = pool.filter(group => group.id !== first.id);
+  const remaining = pool.filter(group => !openingTopics.has(group.id) && group.id !== "p1-neighbourhood");
   const pick = () => remaining.splice(Math.floor(random() * remaining.length), 1)[0];
   const chosen = [first, pick(), pick()];
   const segments = chosen.map(group => ({ title: group.title, questions: group.questions }));
@@ -94,8 +94,12 @@ export function examinerInstructions(part: SpeakingPart, topic: SpeakingTopic): 
   const followUps = topic.followUps?.length
     ? `After the learner answers, continue through these questions in order, one per turn:\n${topic.followUps.map((question, index) => `${index + 2}. ${question}`).join("\n")}\nWhen needed, ask one brief follow-up about a detail the learner mentioned before returning to the list. After the list, keep follow-ups on the same topic.`
     : "Ask only one question at a time. Listen to each answer and follow up on a specific detail the learner actually mentioned.";
+  const progression = part === 3 && (topic.followUps?.length ?? 0) >= 5
+    ? "Questions 1–3 explore concrete everyday angles of the topic; at about two minutes, move on to questions 4–6, which widen to broader comparative, public, or societal issues. Ask no more than two brief follow-ups of your own."
+    : "";
   return `Conduct IELTS Speaking Part ${part} in English. Start with this question exactly: ${topic.prompt}
 ${followUps}
+${progression}
 ${part === 3 ? "Explore reasons, comparisons and implications." : "Use everyday language suitable for this part."}
 During the interview give no scores, corrections or sample answers.`;
 }

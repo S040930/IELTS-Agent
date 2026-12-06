@@ -15,6 +15,7 @@ import { assertActivity } from "../src/shared/validation.js";
 import { coachMessageId } from "../src/shared/coach.js";
 import { parseStoredJson as parse } from "./store-json.js";
 import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
+import { rebuildReviewScheduleEntries, type ReviewAttemptRow } from "./services/review-rebuild.js";
 
 type Row = Record<string, unknown>;
 type QueryClient = Pick<Client, "query">;
@@ -88,6 +89,11 @@ export class PostgresLearningStore implements LearningRepository {
   async speakingRecord(id: string): Promise<SpeakingSessionRecord | undefined> {
     const row = await this.one("SELECT record_json FROM speaking_sessions WHERE user_id=$2 AND id=$1", [id, this.userId]);
     return row ? JSON.parse(String(row.record_json)) : undefined;
+  }
+
+  async deleteSpeaking(id: string): Promise<boolean> {
+    const result = await this.client.query("DELETE FROM speaking_sessions WHERE user_id=$2 AND id=$1", [id, this.userId]);
+    return result.rowCount === 1;
   }
 
   constructor(private readonly client: QueryClient, private readonly userId = "local-learner") {}
@@ -414,6 +420,45 @@ export class PostgresLearningStore implements LearningRepository {
   }
   async attempts(limit = 40): Promise<AttemptResult[]> {
     return (await this.rows("SELECT * FROM attempts WHERE user_id=$2 ORDER BY submitted_at DESC LIMIT $1", [limit, this.userId])).map((row) => this.toAttempt(row));
+  }
+  async attemptsBySection(section: Section, limit = 200): Promise<AttemptResult[]> {
+    return (await this.rows("SELECT * FROM attempts WHERE user_id=$2 AND plugin_id=$3 ORDER BY submitted_at DESC LIMIT $1", [limit, this.userId, section])).map((row) => this.toAttempt(row));
+  }
+  async deleteAttempt(attemptId: string): Promise<AttemptResult | undefined> {
+    await this.client.query("BEGIN");
+    try {
+      const row = await this.one("SELECT * FROM attempts WHERE user_id=$2 AND id=$1 FOR UPDATE", [attemptId, this.userId]);
+      if (!row) {
+        await this.client.query("ROLLBACK");
+        return undefined;
+      }
+      const deleted = this.toAttempt(row);
+      const affectedIds = [...new Set(deleted.responses.map((response) => response.questionId))];
+      await this.client.query("DELETE FROM attempts WHERE user_id=$2 AND id=$1", [attemptId, this.userId]);
+      await this.client.query("DELETE FROM causes WHERE user_id=$2 AND attempt_id=$1", [attemptId, this.userId]);
+      await this.client.query("DELETE FROM drafts WHERE user_id=$2 AND id=$1", [attemptId, this.userId]);
+      await this.client.query("DELETE FROM coach_messages WHERE user_id=$2 AND conversation_id=$1", [`coach-${attemptId}`, this.userId]);
+      if (affectedIds.length) {
+        await this.client.query("DELETE FROM review_schedule WHERE user_id=$1 AND question_id = ANY($2::text[])", [this.userId, affectedIds]);
+        const remaining = await this.rows(
+          "SELECT activity_id, plugin_id, mode, submitted_at, responses_json FROM attempts WHERE user_id=$1 ORDER BY submitted_at ASC",
+          [this.userId],
+        );
+        const entries = rebuildReviewScheduleEntries(new Set(affectedIds), remaining as unknown as ReviewAttemptRow[]);
+        for (const entry of entries) {
+          await this.client.query(
+            `INSERT INTO review_schedule (user_id, question_id, activity_id, plugin_id, streak, interval_days, due_date, last_result, last_seen)
+            VALUES ($9, $1, $2, $3, $4, $5, $6, $7, $8)`,
+            [entry.questionId, entry.activityId, entry.pluginId, entry.streak, entry.intervalDays, entry.dueDate, entry.lastResult, entry.lastSeen, this.userId],
+          );
+        }
+      }
+      await this.client.query("COMMIT");
+      return deleted;
+    } catch (error) {
+      await this.client.query("ROLLBACK");
+      throw error;
+    }
   }
   today(): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }
   async reviews(today = this.today()): Promise<Array<{ questionId: string; activityId: string; pluginId: Section; dueDate: string; lastResult: string; streak: number }>> {

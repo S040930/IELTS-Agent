@@ -15,7 +15,7 @@ export const part1: readonly SpeakingQuestionGroup[] = [
     id: "p1-home",
     title: { en: "Your home", zh: "住所" },
     questions: [
-      "If a friend visited your home for the first time, what would you show them first?",
+      "Do you live in a house or an apartment?",
       "Where at home do you go when you want some time to yourself?",
       "What is something you changed to make your home more comfortable?",
       "Would you choose a similar home the next time you move?",
@@ -25,7 +25,7 @@ export const part1: readonly SpeakingQuestionGroup[] = [
     id: "p1-hometown",
     title: { en: "Hometown", zh: "家乡" },
     questions: [
-      "What would you take a first-time visitor to see in your hometown?",
+      "Where is your hometown?",
       "What is one sound or smell you associate with the place where you grew up?",
       "Was it easy to get around your hometown when you were younger?",
       "What part of your hometown would you miss if you lived far away?",

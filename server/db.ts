@@ -23,6 +23,7 @@ import { examDeadline, type ExamTiming } from "../src/shared/domain.js";
 import { coachMessageId } from "../src/shared/coach.js";
 import { parseStoredJson as parse } from "./store-json.js";
 import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
+import { rebuildReviewScheduleEntries, type ReviewAttemptRow } from "./services/review-rebuild.js";
 
 const utcNow = () => new Date().toISOString();
 
@@ -118,6 +119,11 @@ export class LearningStore {
   speakingRecord(id: string): SpeakingSessionRecord | undefined {
     const row = this.database.prepare("SELECT record_json FROM speaking_sessions WHERE id=?").get(id);
     return row ? JSON.parse(String(row.record_json)) : undefined;
+  }
+
+  deleteSpeaking(id: string): boolean {
+    const result = this.database.prepare("DELETE FROM speaking_sessions WHERE id=?").run(id);
+    return Number(result.changes) === 1;
   }
 
   constructor(databasePath: string, private readonly learnerId = "local-learner") {
@@ -416,6 +422,47 @@ export class LearningStore {
   attempts(limit = 40): AttemptResult[] {
     const rows = this.database.prepare("SELECT * FROM attempts ORDER BY submitted_at DESC LIMIT ?").all(limit) as AttemptRow[];
     return rows.map((row) => this.toAttempt(row));
+  }
+
+  attemptsBySection(section: Section, limit = 200): AttemptResult[] {
+    const rows = this.database.prepare("SELECT * FROM attempts WHERE plugin_id=? ORDER BY submitted_at DESC LIMIT ?").all(section, limit) as AttemptRow[];
+    return rows.map((row) => this.toAttempt(row));
+  }
+
+  deleteAttempt(attemptId: string): AttemptResult | undefined {
+    this.database.exec("BEGIN IMMEDIATE;");
+    try {
+      const row = this.database.prepare("SELECT * FROM attempts WHERE id=?").get(attemptId) as AttemptRow | undefined;
+      if (!row) {
+        this.database.exec("ROLLBACK;");
+        return undefined;
+      }
+      const deleted = this.toAttempt(row);
+      const affectedIds = new Set(deleted.responses.map((response) => response.questionId));
+      this.database.prepare("DELETE FROM attempts WHERE id=?").run(attemptId);
+      this.database.prepare("DELETE FROM causes WHERE attempt_id=?").run(attemptId);
+      this.database.prepare("DELETE FROM drafts WHERE id=?").run(attemptId);
+      this.database.prepare("DELETE FROM coach_messages WHERE conversation_id=?").run(`coach-${attemptId}`);
+      if (affectedIds.size) {
+        const removeReview = this.database.prepare("DELETE FROM review_schedule WHERE question_id=?");
+        for (const questionId of affectedIds) removeReview.run(questionId);
+        const remaining = this.database.prepare(
+          "SELECT activity_id, plugin_id, mode, submitted_at, responses_json FROM attempts ORDER BY submitted_at ASC",
+        ).iterate() as unknown as Iterable<ReviewAttemptRow>;
+        const entries = rebuildReviewScheduleEntries(affectedIds, remaining);
+        const upsert = this.database.prepare(`INSERT INTO review_schedule
+          (question_id, activity_id, plugin_id, streak, interval_days, due_date, last_result, last_seen)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+        for (const entry of entries) {
+          upsert.run(entry.questionId, entry.activityId, entry.pluginId, entry.streak, entry.intervalDays, entry.dueDate, entry.lastResult, entry.lastSeen);
+        }
+      }
+      this.database.exec("COMMIT;");
+      return deleted;
+    } catch (error) {
+      this.database.exec("ROLLBACK;");
+      throw error;
+    }
   }
 
   reviews(today = this.today()): Array<{ questionId: string; activityId: string; pluginId: Section; dueDate: string; lastResult: string; streak: number }> {

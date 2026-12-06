@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { textUsage, voiceUsage } from "../server/services/model-usage.js";
+import { omniAssessmentUsage, textUsage, voiceUsage } from "../server/services/model-usage.js";
 
 const deepSeekOrigin = "https://api.deepseek.com";
 const text = { prompt_tokens: 1_000, completion_tokens: 100, prompt_cache_hit_tokens: 400, prompt_cache_miss_tokens: 600 };
@@ -50,4 +50,22 @@ test("Qwen realtime uses regional rates for audio and accompanying text", () => 
     { ...measured, outputAudio: null, costCnyNanos: null });
   assert.deepEqual(voiceUsage({ ...usage, output_tokens_details: { text_tokens: 80 } }, model, "cn-beijing"),
     { ...measured, outputAudio: 0, costCnyNanos: 990_000 });
+});
+
+test("the non-realtime Omni assessment prices audio, cached text and text output by region", () => {
+  const usage = {
+    prompt_tokens: 120, completion_tokens: 80,
+    prompt_tokens_details: { audio_tokens: 100, text_tokens: 20, cached_tokens: 20 },
+    completion_tokens_details: { text_tokens: 80, audio_tokens: 0 },
+  };
+  const measured = { input: 120, output: 80, inputAudio: 100, outputAudio: 0 };
+  assert.deepEqual(omniAssessmentUsage(usage, "qwen3.8-omni-flash", "cn-beijing"), { ...measured, costCnyNanos: 972_000 });
+  assert.deepEqual(omniAssessmentUsage(usage, "qwen3.8-omni-flash", "ap-southeast-1"), { ...measured, costCnyNanos: 1_099_840 });
+  assert.deepEqual(omniAssessmentUsage(usage, "another-model", "cn-beijing"), { ...measured, costCnyNanos: null });
+  assert.deepEqual(omniAssessmentUsage({ ...usage, prompt_tokens_details: { audio_tokens: 100, text_tokens: 20 } },
+    "qwen3.8-omni-flash", "cn-beijing"), { ...measured, costCnyNanos: 990_000 });
+  assert.equal(omniAssessmentUsage({ ...usage, prompt_tokens_details: { audio_tokens: 100, text_tokens: 20, cached_tokens: 21 } },
+    "qwen3.8-omni-flash", "cn-beijing").costCnyNanos, null);
+  assert.equal(omniAssessmentUsage({ ...usage, prompt_tokens_details: { audio_tokens: 121, text_tokens: 20 } },
+    "qwen3.8-omni-flash", "cn-beijing").costCnyNanos, null);
 });

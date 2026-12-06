@@ -1,4 +1,4 @@
-import { defaultSpeakingModel } from "./speaking.js";
+import { defaultAssessmentModel, defaultSpeakingModel } from "./speaking.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -87,5 +87,35 @@ export function voiceUsage(value: unknown, model: string, region: string): Measu
 
   const costCnyNanos = (input - inputAudio) * price.inputText + inputAudio * price.inputAudio +
     (output - outputAudio) * price.outputText + outputAudio * price.outputAudio;
+  return { ...measured, costCnyNanos };
+}
+
+// Same published regional Omni rates as the realtime model. Assessment requests
+// send audio and ask for text only; cached text input is billed at 40% of input.
+const assessmentPrices = new Map([
+  ["cn-beijing", { inputText: 1_500, cachedText: 600, inputAudio: 6_000, outputText: 4_500, outputAudio: 12_000 }],
+  ["ap-southeast-1", { inputText: 1_677, cachedText: 671, inputAudio: 6_781, outputText: 5_104, outputAudio: 13_636 }],
+]);
+
+export function omniAssessmentUsage(value: unknown, model: string, region: string): MeasuredUsage {
+  const usage = object(value);
+  const input = tokens(usage.prompt_tokens);
+  const output = tokens(usage.completion_tokens);
+  if (input === null || output === null) return { input: null, output: null, costCnyNanos: null };
+
+  const promptDetails = object(usage.prompt_tokens_details);
+  const completionDetails = object(usage.completion_tokens_details);
+  const inputAudio = tokens(promptDetails.audio_tokens);
+  const outputAudio = tokens(completionDetails.audio_tokens ?? 0);
+  const cached = tokens(promptDetails.cached_tokens ?? 0);
+  const measured = { input, output, inputAudio, outputAudio, costCnyNanos: null };
+  const price = assessmentPrices.get(region.toLowerCase());
+  if (model !== defaultAssessmentModel || !price || inputAudio === null || outputAudio === null || cached === null) return measured;
+  if (inputAudio > input || outputAudio > output) return measured;
+  const textInput = input - inputAudio;
+  if (cached > textInput) return measured;
+
+  const costCnyNanos = (textInput - cached) * price.inputText + cached * price.cachedText +
+    inputAudio * price.inputAudio + (output - outputAudio) * price.outputText + outputAudio * price.outputAudio;
   return { ...measured, costCnyNanos };
 }

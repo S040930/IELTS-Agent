@@ -28,6 +28,8 @@
 .button-outline:hover:not(:disabled) { border-color: var(--accent-line); background: var(--surface-2); color: var(--ink); }
 .button-soft { border-color: transparent; background: var(--surface-2); color: var(--subtle-ink); box-shadow: none; }
 .button-soft:hover:not(:disabled) { background: var(--surface-3); color: var(--ink); }
+.button-danger { border-color: transparent; background: var(--danger); color: var(--on-tone); box-shadow: var(--specular-accent), 0 1px 2px rgba(15, 19, 28, .12); }
+.button-danger:hover:not(:disabled) { filter: brightness(.94); }
 .button-small { min-height: 31px; padding: 0 12px; font-size: 12px; }
 .button:disabled { opacity: .45; box-shadow: none; cursor: not-allowed; }
 
@@ -270,8 +272,10 @@
 
 /* 题库列表 */
 .page-content.library-page { max-width: 984px; }
-.library-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.library-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.library-heading-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .library-heading h1 { margin: 0; color: var(--ink); font-size: clamp(23px, 2vw, 28px); font-weight: 650; line-height: 1.2; }
+.library-records-button .small-count { padding: 1px 7px; font-size: 11px; }
 .library-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 8px; margin-bottom: 14px; }
 .library-select { position: relative; min-width: 0; }
 .library-select select { appearance: none; width: 100%; min-height: 42px; padding: 0 28px 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; text-overflow: ellipsis; cursor: pointer; }
@@ -346,6 +350,46 @@
 .attempt-row > span:not(.attempt-date):not(.icon-tile) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attempt-result { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
 .attempt-row .text-action { justify-self: end; }
+.attempt-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; justify-self: end; }
+.icon-danger-button { display: grid; width: 28px; height: 28px; place-items: center; padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; transition: color var(--motion-quick) var(--ease-standard), background var(--motion-quick) var(--ease-standard), border-color var(--motion-quick) var(--ease-standard), transform var(--motion-quick) var(--ease-out); }
+.icon-danger-button:hover:not(:disabled) { border-color: var(--danger-line); background: var(--danger-tint); color: var(--danger); }
+.icon-danger-button:active:not(:disabled) { transform: scale(.92); }
+.icon-danger-button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 听力练习记录页与删除确认浮层 */
+.library-toolbar.listening-records-toolbar { grid-template-columns: minmax(0, 1fr) auto auto; margin-top: 18px; }
+.listening-records-notice { justify-content: space-between; margin-bottom: 14px; }
+.listening-records-notice > span { flex: 1; }
+.listening-records-loading { display: grid; gap: 12px; }
+.listening-record-list { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); animation: rise-in var(--motion-base) var(--ease-out) both; }
+.listening-record-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto auto; align-items: center; gap: 12px 16px; padding: 14px 18px; border-bottom: 1px solid var(--hairline); transition: background var(--motion-quick) var(--ease-standard); }
+.listening-record-row.speaking-record-row { grid-template-columns: 30px minmax(0, 1fr) auto; }
+.listening-record-row:last-child { border-bottom: 0; }
+.listening-record-row:hover { background: var(--highlight-surface); }
+.listening-record-row:hover .icon-tile { transform: scale(1.06); }
+.listening-record-copy { min-width: 0; }
+.listening-record-title { margin: 0; color: var(--ink); font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; line-height: 1.4; overflow-wrap: anywhere; }
+.listening-record-title .sample-chip { white-space: nowrap; }
+.listening-record-meta { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.listening-record-score { display: grid; justify-items: end; gap: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.listening-record-score strong { color: var(--ink); font-size: 14px; font-weight: 600; }
+.listening-record-score small { color: var(--muted); font-size: 11.5px; }
+.listening-record-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; justify-self: end; }
+.record-delete-button { display: inline-flex; min-height: 28px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: color var(--motion-quick) var(--ease-standard), background var(--motion-quick) var(--ease-standard), border-color var(--motion-quick) var(--ease-standard), transform var(--motion-quick) var(--ease-out); }
+.record-delete-button:hover:not(:disabled) { border-color: var(--danger-line); background: var(--danger-tint); color: var(--danger); }
+.record-delete-button:active:not(:disabled) { transform: scale(.96); }
+.record-delete-button:disabled { opacity: .45; cursor: not-allowed; }
+
+.confirm-overlay { position: fixed; inset: 0; z-index: 56; display: grid; place-items: center; padding: 20px; background: rgba(10, 13, 19, .34); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); animation: page-in-soft var(--motion-quick) var(--ease-out) both; }
+.confirm-dialog { width: min(440px, 100%); padding: 22px 24px; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface-glass); backdrop-filter: blur(22px) saturate(1.4); -webkit-backdrop-filter: blur(22px) saturate(1.4); box-shadow: var(--specular-top), var(--shadow-lg); animation: toast-in var(--motion-base) var(--ease-out) both; }
+.confirm-dialog-head { display: flex; align-items: flex-start; gap: 12px; }
+.confirm-dialog-badge { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border: 1px solid var(--danger-line); border-radius: var(--radius-md); background: var(--danger-tint); color: var(--danger); }
+.confirm-dialog h2 { margin: 0; color: var(--ink); font-size: 16px; font-weight: 600; letter-spacing: -.015em; line-height: 1.35; }
+.confirm-dialog-target { margin: 5px 0 0; color: var(--ink-soft); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.confirm-dialog-meta { margin: 2px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.confirm-dialog-body { margin: 14px 0 0; color: var(--subtle-ink); font-size: 13px; line-height: 1.6; }
+.confirm-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+
 .footer-note { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 
 /* ===== ⑥ 练习工作区 ===== */
@@ -378,9 +422,7 @@
 .usage-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .usage-group { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); }
 .usage-group h3 { margin: 0; font-size: 14px; }
-.usage-model { margin-top: 10px; }
-.usage-model + .usage-model { border-top: 1px solid var(--line); padding-top: 10px; }
-.usage-model-name { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--muted); font-size: 13px; }
+.usage-totals { margin-top: 10px; }
 .usage-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; margin: 0; }
 .usage-values dt { color: var(--muted); font-size: 12px; }
 .usage-values dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
