@@ -292,28 +292,47 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
       audio(stream) {
         if (audio.current) { audio.current.srcObject = stream; void playAudio(); }
       },
-      async finished(transcript, feedback, reason) {
+      async finished(transcript, bundle, reason) {
         call.current = null;
         const runSelection = selection.current;
         if (mounted.current) {
           setLevel(0);
           if (audio.current) { audio.current.pause(); audio.current.srcObject = null; }
         }
-        let finalFeedback = feedback;
+        let finalFeedback = null;
         let finalReason = reason;
-        const answers = transcript.filter(line => line.role === "learner").map(line => line.text.trim()).filter(Boolean);
-        if (!finalFeedback && answers.length && (reason === t("speaking.error.noFeedback") || reason === t("speaking.error.feedbackTimeout"))) {
+        if (bundle) {
           try {
-            const fallback = await api.speakingReview({
-              part,
-              topic: topicTitle,
-              task: [topic.prompt, ...(topic.cues ?? [])].join("\n"),
-              questions: transcript.filter(line => line.role === "examiner").map(line => line.text),
-              answers,
-            });
-            finalFeedback = fallback.feedback;
+            const hasAudio = Object.keys(bundle.audio).length > 0;
+            let requestBody: FormData | { part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[] };
+            if (hasAudio) {
+              const formData = new FormData();
+              formData.append("manifest", JSON.stringify({
+                part: bundle.part,
+                topic: topicTitle,
+                task: bundle.task,
+                questions: bundle.questions,
+                answers: bundle.answers,
+              }));
+              for (const [sampleId, blob] of Object.entries(bundle.audio)) {
+                formData.append(sampleId, blob, `${sampleId}.mp3`);
+              }
+              requestBody = formData;
+            } else {
+              requestBody = {
+                part: bundle.part,
+                topic: topicTitle,
+                task: bundle.task,
+                questions: bundle.questions,
+                answers: bundle.answers.map(item => item.transcript ?? "").filter(Boolean),
+              };
+            }
+            const response = await api.speakingReview(requestBody);
+            finalFeedback = response.feedback;
             finalReason = "";
-          } catch { /* Keep the original realtime reason and transcript below. */ }
+          } catch (error) {
+            finalReason = message(error);
+          }
         }
         if (mounted.current && selection.current === runSelection) {
           setPhase(undefined); setError(finalReason);

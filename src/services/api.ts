@@ -105,8 +105,11 @@ export const api = {
   assessSpeakingMock: (formData: FormData, signal?: AbortSignal) =>
     request<MockAssessmentResult>("/api/speaking/mock/assessment", { method: "POST", body: formData, signal },
       body => parseMockAssessmentResult(body) !== null, SPEAKING_ASSESSMENT_DEADLINE_MS),
-  speakingReview: (input: { part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[] }) =>
-    request<{ feedback: SpeakingFeedback }>("/api/speaking/review", { method: "POST", body: JSON.stringify(input) }, undefined, SPEAKING_ASSESSMENT_DEADLINE_MS),
+  speakingReview: (input: FormData | { part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[] }) =>
+    request<{ feedback: SpeakingFeedback }>("/api/speaking/review", {
+      method: "POST",
+      body: input instanceof FormData ? input : JSON.stringify(input),
+    }, undefined, SPEAKING_ASSESSMENT_DEADLINE_MS),
   deleteSpeaking: (id: string) => request<{ ok: true }>("/api/speaking/sessions/" + encodeURIComponent(id), { method: "DELETE" }),
   async speakingOffer(sdp: string, signal: AbortSignal): Promise<{ answer: string; callId: string | null; voice: string | null }> {
     let config: SpeakingConnectionConfig;

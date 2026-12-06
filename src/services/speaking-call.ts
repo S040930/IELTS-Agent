@@ -1,21 +1,46 @@
-import { memoryContext, type LearningMemory } from "../shared/memory.js";
-import { getLocale, t } from "../i18n/index.js";
-import type { SpeakingFeedback, SpeakingLine, SpeakingPart } from "../shared/speaking.js";
-import { api } from "./api.js";
+import { t } from "../i18n/index.js";
+import type { SpeakingLine, SpeakingPart } from "../shared/speaking.js";
 import { SpeakingConnection, speakingMicrophone, speakingModelError, type ModelEvent } from "./speaking-connection.js";
-import { speakingReviewRequest } from "./speaking-review.js";
-import { examinerInstructions, speakingTopicTitle, type SpeakingTopic } from "./speaking-topics.js";
+import { SpeakingTurnRecorder, type RecordedTurnAudio, type SpeakingTurnRecorderLike } from "./speaking-recorder.js";
+import { examinerInstructions, type SpeakingTopic } from "./speaking-topics.js";
 
 export type CallPhase = "connecting" | "preparing" | "speaking" | "reviewing";
+
+export interface SpeakingPracticeBundle {
+  part: SpeakingPart;
+  task: string;
+  questions: string[];
+  answers: { sampleId: string; question?: string; transcript?: string; durationMs: number; audio: boolean }[];
+  audio: Record<string, Blob>;
+}
+
 interface Events {
   phase: (value: CallPhase) => void;
   lines: (value: SpeakingLine[]) => void;
   status: (value: string) => void;
   audio: (stream: MediaStream) => void;
-  finished: (lines: SpeakingLine[], feedback: SpeakingFeedback | null, reason: string) => void;
+  finished: (lines: SpeakingLine[], bundle: SpeakingPracticeBundle | null, reason: string) => void;
 }
+
+interface Options {
+  createRecorder?: (stream: MediaStream) => Promise<SpeakingTurnRecorderLike | null>;
+}
+
+interface RecordedTurn {
+  turnId: string;
+  question?: string;
+  itemIds: string[];
+  ended: boolean;
+  audio?: Promise<RecordedTurnAudio | null>;
+}
+
+async function defaultCreateRecorder(stream: MediaStream): Promise<SpeakingTurnRecorderLike | null> {
+  const recorder = new SpeakingTurnRecorder(stream);
+  await recorder.start();
+  return recorder.available ? recorder : null;
+}
+
 export class SpeakingCall {
-  private memories: LearningMemory[] = [];
   private captions = new Map<string, SpeakingLine>();
   private confirmed = new Set<string>();
   private timer?: ReturnType<typeof setTimeout>;
@@ -26,14 +51,14 @@ export class SpeakingCall {
   private uncommittedSpeech = false;
   private activeResponse?: string;
   private waitingCommit = false;
-  private pendingResponse = false;
-  private committedAudio = new Set<string>();
   private pendingTranscripts = new Set<string>();
   private drainTimer?: ReturnType<typeof setTimeout>;
-  private reviewStep: "idle" | "drain" | "configure" | "respond" = "idle";
-  private reviewText = "";
-  private reviewResponse?: string;
-  private reviewRequest?: ReturnType<typeof speakingReviewRequest>;
+  private finishing = false;
+  private finalizing = false;
+  private recorder?: SpeakingTurnRecorderLike;
+  private recordedTurns: RecordedTurn[] = [];
+  private currentRecording?: RecordedTurn;
+  private lastExaminerQuestion?: string;
   private deadline = 0;
 
   private connection = new SpeakingConnection({
@@ -43,7 +68,12 @@ export class SpeakingCall {
     failed: reason => this.complete(null, reason),
   });
 
-  constructor(private part: SpeakingPart, private topic: SpeakingTopic, private events: Events) {}
+  constructor(
+    private part: SpeakingPart,
+    private topic: SpeakingTopic,
+    private events: Events,
+    private options: Options = {},
+  ) {}
 
   private get closed() { return this.connection.closed; }
 
@@ -66,8 +96,14 @@ export class SpeakingCall {
       this.limit(45_000, () => this.complete(null, t("speaking.error.connectTimeout")));
       stream = await speakingMicrophone();
       if (!this.closed) {
-        try { this.memories = (await api.speakingContext(speakingTopicTitle(this.topic))).memories; }
-        catch { this.memories = []; }
+        try {
+          const factory = this.options.createRecorder ?? defaultCreateRecorder;
+          this.recorder = await factory(stream) ?? undefined;
+        } catch (error) {
+          console.warn("[speaking] turn recorder unavailable", error instanceof Error ? error.message : String(error));
+          this.recorder?.dispose();
+          this.recorder = undefined;
+        }
       }
       await this.connection.start(stream);
     } catch (error) {
@@ -98,15 +134,7 @@ export class SpeakingCall {
     const type = event.type;
     if (type === "error") { this.complete(null, speakingModelError(event)); return; }
     if (type === "session.updated") {
-      if (this.reviewStep === "configure") {
-        this.reviewStep = "respond";
-        this.connection.send("response.create", {
-          response: {
-            modalities: ["text"],
-            instructions: this.reviewRequest?.instructions,
-          },
-        });
-      } else if (this.phase === "connecting" && this.configured) {
+      if (this.phase === "connecting" && this.configured) {
         clearTimeout(this.timer);
         if (this.part === 2 && event.session?.turn_detection?.create_response === true) {
           this.complete(null, t("speaking.error.autoResponse"));
@@ -122,59 +150,38 @@ export class SpeakingCall {
     if (type === "input_audio_buffer.speech_started") {
       this.learnerSpeaking = true;
       this.uncommittedSpeech = true;
-      if (this.phase === "speaking") this.events.status(t("speaking.status.listening"));
+      if (this.phase === "speaking") {
+        if (this.part !== 2 && !this.currentRecording) this.beginRecording(this.lastExaminerQuestion);
+        this.events.status(t("speaking.status.listening"));
+      }
     }
-    if (type === "input_audio_buffer.speech_stopped") this.learnerSpeaking = false;
+    if (type === "input_audio_buffer.speech_stopped") {
+      this.learnerSpeaking = false;
+      if (this.part !== 2) this.endRecording();
+    }
     if (type === "input_audio_buffer.committed") {
       this.waitingCommit = false;
       this.uncommittedSpeech = false;
       if (event.item_id) {
-        this.committedAudio.add(event.item_id);
         if (!this.confirmed.has(event.item_id)) this.pendingTranscripts.add(event.item_id);
+        const turn = this.currentRecording ?? this.recordedTurns.at(-1);
+        if (turn && !turn.itemIds.includes(event.item_id)) turn.itemIds.push(event.item_id);
       }
-      if (this.part !== 2 && this.reviewStep !== "respond") this.pendingResponse = true;
-      this.configureReviewWhenReady();
+      this.finishWhenReady();
     }
     if (type === "response.created") {
-      this.pendingResponse = false;
       this.activeResponse = event.response?.id;
-      if (this.reviewStep === "drain") this.connection.send("response.cancel");
-      if (this.reviewStep === "respond") this.reviewResponse = this.activeResponse;
+      if (this.finishing) this.connection.send("response.cancel");
     }
     this.caption(event);
     if (event.item_id && (type === "conversation.item.input_audio_transcription.completed" || type === "conversation.item.input_audio_transcription.failed")) {
       this.pendingTranscripts.delete(event.item_id);
-      this.configureReviewWhenReady();
-    }
-    if (this.reviewStep === "respond" && this.reviewResponse && (!event.response_id || event.response_id === this.reviewResponse)) {
-      if ((type === "response.text.delta" || type === "response.output_text.delta") && event.delta) {
-        this.reviewText += event.delta;
-      } else if ((type === "response.text.done" || type === "response.output_text.done") && event.text) {
-        this.reviewText = event.text;
-      } else if (type === "response.content_part.done" && !this.reviewText.trim()) {
-        const partText = event.part?.text ?? event.part?.transcript ?? "";
-        if (partText) this.reviewText = partText;
-      } else if (type === "response.audio_transcript.done" && !this.reviewText.trim() && event.transcript) {
-        this.reviewText = event.transcript;
-      }
+      this.finishWhenReady();
     }
     if (type !== "response.done") return;
     if (this.activeResponse === event.response?.id) this.activeResponse = undefined;
-    if (this.reviewStep === "respond" && this.reviewResponse && this.reviewResponse === event.response?.id) {
-      const rawText = this.reviewText.trim() ? this.reviewText : extractResponseText(event);
-      if (event.response.status !== "completed") {
-        console.warn("[speaking] review response incomplete", { status: event.response.status, details: event.response.status_details });
-        const reason = event.response.status_details?.error ? speakingModelError(event) : t("speaking.error.noFeedback");
-        this.complete(null, reason);
-        return;
-      }
-      const feedback = this.reviewRequest?.parse(rawText) ?? null;
-      if (!feedback) {
-        console.warn("[speaking] failed to parse review feedback", { textLength: rawText.length });
-      }
-      this.complete(feedback, feedback ? "" : t("speaking.error.noFeedback"));
-    } else if (this.phase === "speaking") this.events.status(t("speaking.status.yourTurn"));
-    else this.configureReviewWhenReady();
+    if (this.phase === "speaking") this.events.status(t("speaking.status.yourTurn"));
+    else this.finishWhenReady();
   }
 
   private caption(event: ModelEvent) {
@@ -189,10 +196,26 @@ export class SpeakingCall {
     } else if (event.type.endsWith(".completed") || event.type.endsWith(".done")) {
       text = event.transcript ?? "";
       this.confirmed.add(id);
+      if (examiner && text.trim()) this.lastExaminerQuestion = text.trim();
     } else return;
     this.captions.set(id, { id, role: learner ? "learner" : "examiner", text });
     this.events.lines([...this.captions.values()]);
     if (examiner && this.phase === "speaking") this.events.status(t("speaking.status.examiner"));
+  }
+
+  private beginRecording(question?: string) {
+    if (!this.recorder) return;
+    const turn: RecordedTurn = { turnId: crypto.randomUUID(), question, itemIds: [], ended: false };
+    this.recordedTurns.push(turn);
+    this.currentRecording = turn;
+    this.recorder.beginTurn(turn.turnId);
+  }
+
+  private endRecording(turn: RecordedTurn | undefined = this.currentRecording) {
+    if (!turn || turn.ended) return;
+    turn.ended = true;
+    if (this.currentRecording === turn) this.currentRecording = undefined;
+    turn.audio = this.recorder?.endTurn(turn.turnId) ?? Promise.resolve(null);
   }
 
   async beginSpeaking() {
@@ -201,10 +224,11 @@ export class SpeakingCall {
     clearTimeout(this.timer);
     try {
       await this.connection.attachMicrophone(!this.muted);
-      if (this.closed || this.reviewStep !== "idle") return;
-      if (this.part === 2) this.limit(120_000, () => this.finish());
-      else {
-        this.pendingResponse = true;
+      if (this.closed || this.finishing) return;
+      if (this.part === 2) {
+        this.beginRecording(this.topic.prompt);
+        this.limit(120_000, () => this.finish());
+      } else {
         this.connection.say("Start the speaking interview. Ask the opening question now.");
       }
       this.events.status(t(this.part === 2 ? "speaking.status.part2" : "speaking.status.waitingExaminer"));
@@ -221,64 +245,93 @@ export class SpeakingCall {
   }
 
   finish() {
-    if (this.closed || this.phase === "reviewing") return;
+    if (this.closed || this.finishing) return;
     if (this.phase !== "speaking") { this.complete(null, ""); return; }
+    this.finishing = true;
     this.setPhase("reviewing");
-    this.reviewStep = "drain";
+    this.endRecording();
     this.connection.stopMicrophone();
-    this.limit(30_000, () => this.complete(null, t("speaking.error.feedbackTimeout")));
-    try {
-      // Server VAD submits the final segment. Wait for that submission, but do not hang if
-      // the provider has already settled and will send no further commit.
-      this.waitingCommit = this.learnerSpeaking || this.uncommittedSpeech;
-      if (this.activeResponse) this.connection.send("response.cancel");
-      this.drainTimer = setTimeout(() => {
-        this.drainTimer = undefined;
-        if (this.reviewStep !== "drain") return;
-        this.waitingCommit = false;
-        this.pendingResponse = false;
-        if (this.activeResponse) {
-          this.connection.send("response.cancel");
-          this.activeResponse = undefined;
-        }
-        this.pendingTranscripts.clear();
-        this.configureReviewWhenReady();
-      }, 6_000);
-      this.configureReviewWhenReady();
-    } catch { this.complete(null, t("speaking.error.feedbackConnect")); }
+    this.waitingCommit = this.learnerSpeaking || this.uncommittedSpeech;
+    if (this.activeResponse) {
+      try { this.connection.send("response.cancel"); } catch { /* channel may already be closing */ }
+    }
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = undefined;
+      this.waitingCommit = false;
+      this.pendingTranscripts.clear();
+      this.finishWhenReady();
+    }, 4_000);
+    this.finishWhenReady();
   }
 
-  private configureReviewWhenReady() {
-    if (this.reviewStep !== "drain" || this.activeResponse || this.pendingResponse || this.waitingCommit || this.pendingTranscripts.size) return;
+  private finishWhenReady() {
+    if (!this.finishing || this.finalizing || this.waitingCommit || this.pendingTranscripts.size) return;
+    this.finalizing = true;
     clearTimeout(this.drainTimer);
     this.drainTimer = undefined;
+    void (async () => {
+      const bundle = await this.buildBundle();
+      this.complete(bundle, bundle ? "" : t("speaking.error.noFeedback"));
+    })();
+  }
+
+  private async buildBundle(): Promise<SpeakingPracticeBundle | null> {
+    await this.recorder?.flushAll();
     const lines = this.reviewLines();
-    const transcripts = new Map(lines.filter(line => line.role === "learner").map(line => [line.id, line.text]));
-    const sources = new Set([...this.committedAudio, ...transcripts.keys()]);
-    this.reviewRequest = speakingReviewRequest(getLocale(), "practice", [{
+    const questions = lines.filter(line => line.role === "examiner").map(line => line.text);
+    const learnerLines = new Map(lines.filter(line => line.role === "learner").map(line => [line.id, line.text]));
+    const usedLineIds = new Set<string>();
+    const audio: Record<string, Blob> = {};
+    const answers: SpeakingPracticeBundle["answers"] = [];
+
+    for (const turn of this.recordedTurns) {
+      const recorded = await (turn.audio ?? Promise.resolve(null));
+      const matchedIds = this.part === 2
+        ? [...learnerLines.keys()]
+        : turn.itemIds.filter(id => learnerLines.has(id));
+      for (const id of matchedIds) usedLineIds.add(id);
+      const transcript = matchedIds.map(id => learnerLines.get(id)?.trim() ?? "").filter(Boolean).join(" ");
+      if (!recorded && !transcript) continue;
+      const sampleId = `P${this.part}-${answers.length + 1}`;
+      if (recorded) audio[sampleId] = recorded.blob;
+      answers.push({
+        sampleId,
+        ...(turn.question ? { question: turn.question } : {}),
+        ...(transcript ? { transcript } : {}),
+        durationMs: recorded?.durationMs ?? 0,
+        audio: Boolean(recorded),
+      });
+    }
+
+    for (const [id, transcript] of learnerLines) {
+      if (usedLineIds.has(id) || !transcript.trim()) continue;
+      answers.push({
+        sampleId: `P${this.part}-${answers.length + 1}`,
+        transcript: transcript.trim(),
+        durationMs: 0,
+        audio: false,
+      });
+    }
+
+    if (!answers.length) return null;
+    return {
       part: this.part,
       task: [this.topic.prompt, ...(this.topic.cues ?? [])].join("\n"),
-      questions: lines.filter(line => line.role === "examiner").map(line => line.text),
-      answers: [...sources].map(itemId => ({ itemId, transcript: transcripts.get(itemId), audioCommitted: this.committedAudio.has(itemId) })),
-    }], memoryContext(this.memories));
-    if (!this.reviewRequest.hasAnswers) { this.complete(null, t("speaking.error.noFeedback")); return; }
-    this.reviewStep = "configure";
-    this.connection.send("session.update", { session: {
-      modalities: ["text"],
-      turn_detection: { type: "server_vad", silence_duration_ms: this.silenceDuration, create_response: false, interrupt_response: false },
-      instructions: this.reviewRequest.instructions,
-    } });
+      questions,
+      answers,
+      audio,
+    };
   }
 
   private reviewLines() {
     return [...this.captions.values()].filter(line => this.confirmed.has(line.id) && line.text.trim());
   }
 
-  private complete(feedback: SpeakingFeedback | null, reason: string) {
+  private complete(bundle: SpeakingPracticeBundle | null, reason: string) {
     if (this.closed) return;
     const lines = this.reviewLines();
     this.close();
-    this.events.finished(lines, feedback, reason);
+    this.events.finished(lines, bundle, reason);
   }
 
   interrupt() { this.complete(null, t("speaking.error.interrupted")); }
@@ -288,17 +341,8 @@ export class SpeakingCall {
     clearTimeout(this.timer);
     clearTimeout(this.drainTimer);
     this.drainTimer = undefined;
+    this.recorder?.dispose();
+    this.recorder = undefined;
     this.connection.close();
   }
-}
-
-function extractResponseText(event: ModelEvent): string {
-  const parts: string[] = [];
-  for (const item of event.response?.output ?? []) {
-    for (const content of item.content ?? []) {
-      const value = content.text ?? content.transcript;
-      if (value) parts.push(value);
-    }
-  }
-  return parts.join("");
 }

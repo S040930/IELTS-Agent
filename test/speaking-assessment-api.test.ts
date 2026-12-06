@@ -260,13 +260,50 @@ test("assessSpeakingPractice generates fallback feedback from confirmed transcri
       pronunciation: { band: null, note: "缺少可核实的音频证据。", evidence: [] },
     },
   }))));
-  const result = await assessSpeakingPractice({
+  const payload = {
     part: 2,
     task: "Talk about someone whose way of picking up a new language impressed you.",
     questions: [],
     answers: ["I know my friend Lily because she used flashcards daily."],
-  }, "zh");
+  };
+  const body = JSON.stringify(payload);
+  const req = requestOf(Buffer.from(body), "application/json");
+  const result = await assessSpeakingPractice(req, "zh", async () => "");
   assert.equal(result.feedback.criteria.fluency.band, null);
   assert.equal(result.feedback.criteria.vocabulary.band, 6);
   assert.equal(result.feedback.quote, "she used flashcards daily");
+});
+
+test("assessSpeakingPractice scores multipart MP3 audio and transcripts across all four criteria", async t => {
+  withEnvironment(t);
+  let sentBody: Record<string, any> | undefined;
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    sentBody = JSON.parse(String(init.body));
+    return sse(reviewFrames(JSON.stringify({
+      advice: "Extend your example with one concrete detail.",
+      quote: "she used flashcards daily",
+      revision: "she reviewed spaced-repetition flashcards every day",
+      criteria: {
+        fluency: { band: 6, note: "Steady pace.", evidence: [{ sampleId: "P2-1", observation: "Smooth delivery." }] },
+        vocabulary: { band: 6, note: "Clear everyday phrasing.", evidence: [{ sampleId: "P2-1", observation: "Natural collocation", quote: "she used flashcards daily" }] },
+        grammar: { band: 6, note: "Accurate past tense.", evidence: [{ sampleId: "P2-1", observation: "Correct simple past", quote: "she used flashcards daily" }] },
+        pronunciation: { band: 6, note: "Clear stress.", evidence: [{ sampleId: "P2-1", observation: "Clear consonants." }] },
+      },
+    })));
+  });
+  const mp3 = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(300, 0xaa)]);
+  const form = multipart([
+    { name: "manifest", value: JSON.stringify({
+      part: 2,
+      topic: "Language learner",
+      task: "Talk about someone whose way of picking up a new language impressed you.",
+      questions: [],
+      answers: [{ sampleId: "P2-1", transcript: "I know my friend Lily because she used flashcards daily.", durationMs: 3200, audio: true }],
+    }) },
+    { name: "P2-1", filename: "P2-1.mp3", type: "audio/mpeg", value: mp3 },
+  ]);
+  const result = await assessSpeakingPractice(requestOf(form.body, form.contentType), "zh", async () => "");
+  assert.equal(result.feedback.criteria.fluency.band, 6);
+  assert.equal(result.feedback.criteria.pronunciation.band, 6);
+  assert.ok(sentBody!.messages[0].content.some((block: any) => block.type === "input_audio"));
 });

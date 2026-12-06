@@ -220,35 +220,111 @@ async function requestOmniStream(
 
 /**
  * Generates a fallback practice review from confirmed learner transcripts
- * using the non-realtime Omni endpoint when the WebRTC review fails.
+ * or a multipart audio+transcript upload using the non-realtime Omni endpoint.
  */
 export async function assessSpeakingPractice(
+  req: IncomingMessage,
+  locale: "zh" | "en",
+  loadAdviceContext: (topic: string) => Promise<string>,
+): Promise<SpeakingPracticeAssessment> {
+  const header = req.headers["content-type"];
+  const contentType = Array.isArray(header) ? header[0] : header ?? "";
+  if (contentType.toLowerCase().startsWith("multipart/form-data")) {
+    const form = await readForm(req);
+    const rawManifest = form.get("manifest");
+    if (typeof rawManifest !== "string" || rawManifest.length > 100_000) throw new HttpError("口语复盘清单无效。", 400);
+    let parsed: unknown;
+    try { parsed = JSON.parse(rawManifest); }
+    catch { throw new HttpError("口语复盘清单不是有效 JSON。", 400); }
+    return assessSpeakingPracticePayload(parsed, locale, loadAdviceContext, form);
+  }
+  const body = await readBody(req);
+  let parsed: unknown;
+  try { parsed = JSON.parse(body.toString("utf8")); }
+  catch { throw new HttpError("口语复盘请求不是有效 JSON。", 400); }
+  return assessSpeakingPracticePayload(parsed, locale, loadAdviceContext);
+}
+
+export async function assessSpeakingPracticePayload(
   body: unknown,
   locale: "zh" | "en",
-  adviceContext = "",
+  loadAdviceContext: string | ((topic: string) => Promise<string>) = "",
+  form?: FormData,
 ): Promise<SpeakingPracticeAssessment> {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError("口语复盘请求无效。", 400);
   const input = body as Record<string, unknown>;
   const part = input.part;
   if (part !== 1 && part !== 2 && part !== 3) throw new HttpError("口语练习 Part 无效。", 400);
+  const topic = typeof input.topic === "string" ? input.topic.trim().slice(0, 500) : "";
   const task = typeof input.task === "string" ? input.task.trim().slice(0, 4000) : "";
   if (!task) throw new HttpError("缺少口语题目。", 400);
   const questions = Array.isArray(input.questions)
     ? input.questions.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).slice(0, 30)
     : [];
-  const answers = Array.isArray(input.answers)
-    ? input.answers.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).slice(0, 30)
-    : [];
-  if (!answers.length) throw new HttpError("缺少可评分的作答转写。", 400);
 
+  type NormalizedAnswer = { sampleId: string; transcript?: string; question?: string; audio: boolean };
+  const answers: NormalizedAnswer[] = [];
+  if (Array.isArray(input.answers)) {
+    for (const [index, item] of input.answers.slice(0, 30).entries()) {
+      if (typeof item === "string") {
+        if (item.trim()) answers.push({ sampleId: `P${part}-${answers.length + 1}`, transcript: item.trim(), audio: false });
+      } else if (item && typeof item === "object" && !Array.isArray(item)) {
+        const entry = item as Record<string, unknown>;
+        const sampleId = typeof entry.sampleId === "string" && /^P[123]-\d{1,2}$/.test(entry.sampleId)
+          ? entry.sampleId
+          : `P${part}-${index + 1}`;
+        const transcript = typeof entry.transcript === "string" && entry.transcript.trim() ? entry.transcript.trim() : undefined;
+        const question = typeof entry.question === "string" && entry.question.trim() ? entry.question.trim() : undefined;
+        const audio = entry.audio === true && Boolean(form);
+        if (transcript || audio) answers.push({ sampleId, transcript, question, audio });
+      }
+    }
+  }
+  if (!answers.length) throw new HttpError("缺少可评分的作答内容。", 400);
+
+  const audioMap = new Map<string, Buffer>();
+  if (form) {
+    for (const answer of answers) {
+      if (!answer.audio) continue;
+      const value = form.get(answer.sampleId);
+      if (value === null || typeof value === "string") throw new HttpError(`缺少作答 ${answer.sampleId} 的音频。`, 400);
+      if (value.size === 0 || value.size > maxTurnAudioBytes) throw new HttpError(`作答 ${answer.sampleId} 的音频大小无效。`, 400);
+      const bytes = Buffer.from(await value.arrayBuffer());
+      if (!isMp3(bytes)) throw new HttpError(`作答 ${answer.sampleId} 不是有效的 MP3 音频。`, 400);
+      audioMap.set(answer.sampleId, bytes);
+    }
+  }
+
+  const adviceContext = typeof loadAdviceContext === "function" ? await loadAdviceContext(topic) : loadAdviceContext;
   const review = speakingReviewRequest(locale, "practice", [{
     part: part as SpeakingPart,
     task,
     questions,
-    answers: answers.map((transcript, index) => ({ itemId: `T-${index + 1}`, transcript, audioCommitted: false })),
+    answers: answers.map(answer => ({
+      itemId: answer.sampleId,
+      transcript: answer.transcript,
+      audioCommitted: audioMap.has(answer.sampleId),
+    })),
   }], adviceContext);
+
+  const content: Array<{ type: "text"; text: string } | { type: "input_audio"; input_audio: { data: string; format: string } }> = [
+    { type: "text", text: review.instructions },
+  ];
+  for (const answer of answers) {
+    const audioBytes = audioMap.get(answer.sampleId);
+    if (!audioBytes) continue;
+    content.push({
+      type: "text",
+      text: `\n[${answer.sampleId}]${answer.question ? ` Examiner question: ${JSON.stringify(answer.question)}` : ""} Candidate transcript: ${JSON.stringify(answer.transcript ?? "")}\n`,
+    });
+    content.push({
+      type: "input_audio",
+      input_audio: { data: `data:audio/mp3;base64,${audioBytes.toString("base64")}`, format: "mp3" },
+    });
+  }
+
   const requestId = randomUUID();
-  const completion = await requestOmniStream(review.instructions, "speaking:review");
+  const completion = await requestOmniStream(content.length > 1 ? content : review.instructions, "speaking:review");
   const feedback = review.parse(completion.text);
   if (!feedback) throw new HttpError("评分服务未返回可用的复盘结果。", 502);
   return {

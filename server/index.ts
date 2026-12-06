@@ -421,12 +421,10 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       return;
     }
     if (path === "/api/speaking/review" && method === "POST") {
-      const body = await readJson(req);
-      const topic = body && typeof body === "object" && !Array.isArray(body) && typeof (body as Record<string, unknown>).topic === "string"
-        ? ((body as Record<string, unknown>).topic as string).trim()
-        : "";
-      const memories = relevantMemories(await store.memories(), "speaking", topic);
-      const assessment = await assessSpeakingPractice(body, locale, memoryContext(memories));
+      const assessment = await assessSpeakingPractice(req, locale, async (topic) => {
+        const memories = relevantMemories(await store.memories(), "speaking", topic);
+        return memoryContext(memories);
+      });
       if (user) {
         await user.accounts.recordUsage(user.account.id, "review:" + assessment.requestId, "voice", assessment.model, assessment.usage);
       }
