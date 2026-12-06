@@ -4,7 +4,7 @@ import type { LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
 import type { CoachQuestion } from "../shared/coach.js";
-import { parseMockAssessmentResult, type MockAssessmentResult, type SpeakingSessionRecord, type SpeakingSessionSummary, type SpeakingTopicBank } from "../shared/speaking.js";
+import { parseMockAssessmentResult, type MockAssessmentResult, type SpeakingFeedback, type SpeakingPart, type SpeakingSessionRecord, type SpeakingSessionSummary, type SpeakingTopicBank } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
 import type { ActivityMode, AnswerDraft, AttemptResult, BootstrapData, CoachMessage, PublicActivity, SectionAttemptSummary } from "../shared/domain.js";
 
@@ -105,6 +105,8 @@ export const api = {
   assessSpeakingMock: (formData: FormData, signal?: AbortSignal) =>
     request<MockAssessmentResult>("/api/speaking/mock/assessment", { method: "POST", body: formData, signal },
       body => parseMockAssessmentResult(body) !== null, SPEAKING_ASSESSMENT_DEADLINE_MS),
+  speakingReview: (input: { part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[] }) =>
+    request<{ feedback: SpeakingFeedback }>("/api/speaking/review", { method: "POST", body: JSON.stringify(input) }, undefined, SPEAKING_ASSESSMENT_DEADLINE_MS),
   deleteSpeaking: (id: string) => request<{ ok: true }>("/api/speaking/sessions/" + encodeURIComponent(id), { method: "DELETE" }),
   async speakingOffer(sdp: string, signal: AbortSignal): Promise<{ answer: string; callId: string | null; voice: string | null }> {
     let config: SpeakingConnectionConfig;

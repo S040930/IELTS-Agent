@@ -292,14 +292,34 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
       audio(stream) {
         if (audio.current) { audio.current.srcObject = stream; void playAudio(); }
       },
-      finished(transcript, feedback, reason) {
+      async finished(transcript, feedback, reason) {
         call.current = null;
+        const runSelection = selection.current;
         if (mounted.current) {
-          setPhase(undefined); setError(reason); setLevel(0);
+          setLevel(0);
           if (audio.current) { audio.current.pause(); audio.current.srcObject = null; }
         }
-        if (!transcript.length && !feedback) return;
-        const result = { id, part, topic: topicTitle, endedAt: new Date().toISOString(), lines: transcript, feedback };
+        let finalFeedback = feedback;
+        let finalReason = reason;
+        const answers = transcript.filter(line => line.role === "learner").map(line => line.text.trim()).filter(Boolean);
+        if (!finalFeedback && answers.length && (reason === t("speaking.error.noFeedback") || reason === t("speaking.error.feedbackTimeout"))) {
+          try {
+            const fallback = await api.speakingReview({
+              part,
+              topic: topicTitle,
+              task: [topic.prompt, ...(topic.cues ?? [])].join("\n"),
+              questions: transcript.filter(line => line.role === "examiner").map(line => line.text),
+              answers,
+            });
+            finalFeedback = fallback.feedback;
+            finalReason = "";
+          } catch { /* Keep the original realtime reason and transcript below. */ }
+        }
+        if (mounted.current && selection.current === runSelection) {
+          setPhase(undefined); setError(finalReason);
+        }
+        if (!transcript.length && !finalFeedback) return;
+        const result = { id, part, topic: topicTitle, endedAt: new Date().toISOString(), lines: transcript, feedback: finalFeedback };
         void save(result);
       },
     });

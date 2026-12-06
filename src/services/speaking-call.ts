@@ -100,7 +100,12 @@ export class SpeakingCall {
     if (type === "session.updated") {
       if (this.reviewStep === "configure") {
         this.reviewStep = "respond";
-        this.connection.send("response.create");
+        this.connection.send("response.create", {
+          response: {
+            modalities: ["text"],
+            instructions: this.reviewRequest?.instructions,
+          },
+        });
       } else if (this.phase === "connecting" && this.configured) {
         clearTimeout(this.timer);
         if (this.part === 2 && event.session?.turn_detection?.create_response === true) {

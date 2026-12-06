@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { test } from "node:test";
 import { HttpError } from "../server/http-error.js";
-import { assessSpeakingMock } from "../server/services/speaking-assessment.js";
+import { assessSpeakingMock, assessSpeakingPractice } from "../server/services/speaking-assessment.js";
 import { speakingMockAssessmentRequest } from "../src/shared/speaking-review.js";
 import type { MockAssessmentManifest } from "../src/shared/speaking.js";
 
@@ -245,4 +245,28 @@ test("the reasoning effort can be overridden and invalid values fall back to med
   process.env.IELTS_SPEAKING_REASONING_EFFORT = "extreme";
   await assessSpeakingMock(requestOf(form.body, form.contentType), "en");
   assert.equal(body!.reasoning_effort, "medium");
+});
+
+test("assessSpeakingPractice generates fallback feedback from confirmed transcripts", async t => {
+  withEnvironment(t);
+  t.mock.method(globalThis, "fetch", async () => sse(reviewFrames(JSON.stringify({
+    advice: "Extend your example with one concrete detail.",
+    quote: "she used flashcards daily",
+    revision: "she reviewed spaced-repetition flashcards every day",
+    criteria: {
+      fluency: { band: null, note: "缺少可核实的音频证据。", evidence: [] },
+      vocabulary: { band: 6, note: "Clear everyday phrasing.", evidence: [{ sampleId: "P2-1", observation: "Natural collocation", quote: "she used flashcards daily" }] },
+      grammar: { band: 6, note: "Accurate past tense.", evidence: [{ sampleId: "P2-1", observation: "Correct simple past", quote: "she used flashcards daily" }] },
+      pronunciation: { band: null, note: "缺少可核实的音频证据。", evidence: [] },
+    },
+  }))));
+  const result = await assessSpeakingPractice({
+    part: 2,
+    task: "Talk about someone whose way of picking up a new language impressed you.",
+    questions: [],
+    answers: ["I know my friend Lily because she used flashcards daily."],
+  }, "zh");
+  assert.equal(result.feedback.criteria.fluency.band, null);
+  assert.equal(result.feedback.criteria.vocabulary.band, 6);
+  assert.equal(result.feedback.quote, "she used flashcards daily");
 });

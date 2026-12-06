@@ -4,8 +4,10 @@ import {
   parseMockAssessmentManifest,
   type MockAssessmentManifest,
   type MockAssessmentResult,
+  type SpeakingFeedback,
+  type SpeakingPart,
 } from "../../src/shared/speaking.js";
-import { speakingMockAssessmentRequest } from "../../src/shared/speaking-review.js";
+import { speakingMockAssessmentRequest, speakingReviewRequest } from "../../src/shared/speaking-review.js";
 import { HttpError } from "../http-error.js";
 import { omniAssessmentUsage, type MeasuredUsage } from "./model-usage.js";
 import {
@@ -149,41 +151,20 @@ function failureDetails(error: unknown): Record<string, string> {
   return { name: error.name, ...(code ? { causeCode: code } : {}) };
 }
 
-/**
- * Reads a bounded multipart upload of per-turn MP3 recordings, asks the
- * non-realtime Omni model to assess the whole test, and returns validated output.
- */
-export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "en"): Promise<SpeakingAssessment> {
+export interface SpeakingPracticeAssessment {
+  feedback: SpeakingFeedback;
+  model: string;
+  usage: MeasuredUsage;
+  requestId: string;
+  durationMs: number;
+}
+
+async function requestOmniStream(
+  content: string | Array<{ type: "text"; text: string } | { type: "input_audio"; input_audio: { data: string; format: string } }>,
+  logTag: string,
+): Promise<{ text: string; usage: MeasuredUsage; model: string; region: string; reasoningEffort: string; durationMs: number }> {
   const configurationError = speakingConfigurationError();
   if (configurationError) throw new HttpError(configurationError, 503);
-
-  const form = await readForm(req);
-  const rawManifest = form.get("manifest");
-  if (typeof rawManifest !== "string" || rawManifest.length > 200_000) throw new HttpError("口语终评清单无效。", 400);
-  let parsed: unknown;
-  try { parsed = JSON.parse(rawManifest); }
-  catch { throw new HttpError("口语终评清单不是有效 JSON。", 400); }
-  const manifest = parseMockAssessmentManifest(parsed);
-  if (!manifest) throw new HttpError("口语终评清单无效。", 400);
-  const audio = await manifestAudio(manifest, form);
-
-  const requestIdValue = form.get("requestId");
-  const requestId = typeof requestIdValue === "string" && /^[a-f0-9-]{36}$/i.test(requestIdValue)
-    ? requestIdValue.toLowerCase()
-    : randomUUID();
-
-  const review = speakingMockAssessmentRequest(locale, manifest);
-  if (!review.hasAudio) throw new HttpError("评分需要至少一段作答原声。", 400);
-  const content = review.content.map(block => block.type === "text"
-    ? { type: "text", text: block.text }
-    : {
-        type: "input_audio",
-        input_audio: {
-          data: `data:audio/mp3;base64,${audio.get(block.sampleId)!.toString("base64")}`,
-          format: "mp3",
-        },
-      });
-
   const model = assessmentModel();
   const region = speakingRegion();
   const reasoningEffort = assessmentReasoningEffort();
@@ -206,7 +187,7 @@ export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "e
     });
   } catch (error) {
     const details = failureDetails(error);
-    console.error("[speaking:assessment] request failed", { model, region, ...details });
+    console.error(`[${logTag}] request failed`, { model, region, ...details });
     if (details.name === "TimeoutError" || details.name === "AbortError") {
       throw new HttpError("口语终评超时，请重试。", 504);
     }
@@ -214,24 +195,110 @@ export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "e
   }
 
   if (response.status === 401 || response.status === 403) {
-    console.error("[speaking:assessment] provider auth failed", { model, region, status: response.status });
+    console.error(`[${logTag}] provider auth failed`, { model, region, status: response.status });
     throw new HttpError("百炼鉴权失败，请核对业务空间、地域、密钥和模型权限。", 502);
   }
   if (response.status === 429) {
-    console.error("[speaking:assessment] provider rate limited", { model, region, status: response.status });
+    console.error(`[${logTag}] provider rate limited`, { model, region, status: response.status });
     throw new HttpError("百炼评分服务繁忙，请稍后再试。", 429);
   }
   if (!response.ok) {
-    console.error("[speaking:assessment] provider rejected request", { model, region, status: response.status });
+    console.error(`[${logTag}] provider rejected request`, { model, region, status: response.status });
     throw new HttpError("百炼评分服务暂时不可用，请稍后重试。", 502);
   }
 
   const streamed = await streamContent(response);
-  const result = review.parse(streamed.text);
-  const usage = omniAssessmentUsage(streamed.usage, model, region);
-  const durationMs = Date.now() - startedAt;
+  return {
+    text: streamed.text,
+    usage: omniAssessmentUsage(streamed.usage, model, region),
+    model,
+    region,
+    reasoningEffort,
+    durationMs: Date.now() - startedAt,
+  };
+}
+
+/**
+ * Generates a fallback practice review from confirmed learner transcripts
+ * using the non-realtime Omni endpoint when the WebRTC review fails.
+ */
+export async function assessSpeakingPractice(
+  body: unknown,
+  locale: "zh" | "en",
+  adviceContext = "",
+): Promise<SpeakingPracticeAssessment> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError("口语复盘请求无效。", 400);
+  const input = body as Record<string, unknown>;
+  const part = input.part;
+  if (part !== 1 && part !== 2 && part !== 3) throw new HttpError("口语练习 Part 无效。", 400);
+  const task = typeof input.task === "string" ? input.task.trim().slice(0, 4000) : "";
+  if (!task) throw new HttpError("缺少口语题目。", 400);
+  const questions = Array.isArray(input.questions)
+    ? input.questions.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).slice(0, 30)
+    : [];
+  const answers = Array.isArray(input.answers)
+    ? input.answers.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).slice(0, 30)
+    : [];
+  if (!answers.length) throw new HttpError("缺少可评分的作答转写。", 400);
+
+  const review = speakingReviewRequest(locale, "practice", [{
+    part: part as SpeakingPart,
+    task,
+    questions,
+    answers: answers.map((transcript, index) => ({ itemId: `T-${index + 1}`, transcript, audioCommitted: false })),
+  }], adviceContext);
+  const requestId = randomUUID();
+  const completion = await requestOmniStream(review.instructions, "speaking:review");
+  const feedback = review.parse(completion.text);
+  if (!feedback) throw new HttpError("评分服务未返回可用的复盘结果。", 502);
+  return {
+    feedback,
+    model: completion.model,
+    usage: completion.usage,
+    requestId,
+    durationMs: completion.durationMs,
+  };
+}
+
+/**
+ * Reads a bounded multipart upload of per-turn MP3 recordings, asks the
+ * non-realtime Omni model to assess the whole test, and returns validated output.
+ */
+export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "en"): Promise<SpeakingAssessment> {
+  const form = await readForm(req);
+  const rawManifest = form.get("manifest");
+  if (typeof rawManifest !== "string" || rawManifest.length > 200_000) throw new HttpError("口语终评清单无效。", 400);
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawManifest); }
+  catch { throw new HttpError("口语终评清单不是有效 JSON。", 400); }
+  const manifest = parseMockAssessmentManifest(parsed);
+  if (!manifest) throw new HttpError("口语终评清单无效。", 400);
+  const audio = await manifestAudio(manifest, form);
+
+  const requestIdValue = form.get("requestId");
+  const requestId = typeof requestIdValue === "string" && /^[a-f0-9-]{36}$/i.test(requestIdValue)
+    ? requestIdValue.toLowerCase()
+    : randomUUID();
+
+  const review = speakingMockAssessmentRequest(locale, manifest);
+  if (!review.hasAudio) throw new HttpError("评分需要至少一段作答原声。", 400);
+  const content = review.content.map(block => block.type === "text"
+    ? { type: "text" as const, text: block.text }
+    : {
+        type: "input_audio" as const,
+        input_audio: {
+          data: `data:audio/mp3;base64,${audio.get(block.sampleId)!.toString("base64")}`,
+          format: "mp3",
+        },
+      });
+
+  const completion = await requestOmniStream(content, "speaking:assessment");
+  const result = review.parse(completion.text);
   console.info("[speaking:assessment]", JSON.stringify({
-    model, region, reasoningEffort, durationMs,
+    model: completion.model,
+    region: completion.region,
+    reasoningEffort: completion.reasoningEffort,
+    durationMs: completion.durationMs,
     audioBytes: [...audio.values()].reduce((sum, value) => sum + value.length, 0),
     parts: manifest.parts.map(part => ({
       part: part.part, turns: part.answers.length,
@@ -239,9 +306,9 @@ export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "e
       durationMs: part.answers.reduce((sum, answer) => sum + answer.durationMs, 0),
     })),
     missingAudioParts: result?.missingAudioParts ?? null,
-    usage: usage.input === null ? null : { input: usage.input, output: usage.output, inputAudio: usage.inputAudio },
+    usage: completion.usage.input === null ? null : { input: completion.usage.input, output: completion.usage.output, inputAudio: completion.usage.inputAudio },
     outcome: result ? "ok" : "invalid",
   }));
   if (!result) throw new HttpError("评分服务未返回可用的终评结果。", 502);
-  return { result, model, usage, requestId, durationMs };
+  return { result, model: completion.model, usage: completion.usage, requestId, durationMs: completion.durationMs };
 }

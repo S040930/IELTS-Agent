@@ -1,4 +1,4 @@
-import { relevantMemories, type LearningMemory } from "../src/shared/memory.js";
+import { memoryContext, relevantMemories, type LearningMemory } from "../src/shared/memory.js";
 import { authenticate } from "./auth.js";
 import { accountAvatarPath, type Account } from "../src/shared/accounts.js";
 import { handleAccountAvatar } from "./account-avatar.js";
@@ -7,7 +7,7 @@ import { voiceUsage } from "./services/model-usage.js";
 import { readJson, sendJson } from "./http-json.js";
 import { parseSpeakingRecord } from "../src/shared/speaking.js";
 import { createSpeakingToken, directSpeakingEnabled, exchangeSpeakingOffer, speakingConfigurationError, speakingEndpoint, speakingModel, speakingRegion, speakingVoice } from "./services/speaking.js";
-import { assessSpeakingMock } from "./services/speaking-assessment.js";
+import { assessSpeakingMock, assessSpeakingPractice } from "./services/speaking-assessment.js";
 import { speakingBank } from "./content/speaking-bank.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -418,6 +418,19 @@ export async function createApp(options: ServerOptions = {}): Promise<{
       }
       res.writeHead(200, { "content-type": "application/sdp", "cache-control": "no-store" });
       res.end(answer);
+      return;
+    }
+    if (path === "/api/speaking/review" && method === "POST") {
+      const body = await readJson(req);
+      const topic = body && typeof body === "object" && !Array.isArray(body) && typeof (body as Record<string, unknown>).topic === "string"
+        ? ((body as Record<string, unknown>).topic as string).trim()
+        : "";
+      const memories = relevantMemories(await store.memories(), "speaking", topic);
+      const assessment = await assessSpeakingPractice(body, locale, memoryContext(memories));
+      if (user) {
+        await user.accounts.recordUsage(user.account.id, "review:" + assessment.requestId, "voice", assessment.model, assessment.usage);
+      }
+      sendJson(res, 200, { feedback: assessment.feedback });
       return;
     }
     if (path === "/api/speaking/mock/assessment" && method === "POST") {
