@@ -76,12 +76,12 @@ test("VAD Part 2 records learner audio and builds a practice bundle without real
     remote.emit("conversation.item.input_audio_transcription.delta", { item_id: "a", text: "A", stash: " park" });
     remote.emit("input_audio_buffer.speech_stopped");
     call.finish();
-    assert.ok(stopped);
+    assert.equal(track.enabled, false);
     remote.emit("input_audio_buffer.committed", { item_id: "a" });
     remote.emit("conversation.item.input_audio_transcription.completed", { item_id: "a", transcript: "A park." });
     for (let i = 0; i < 5; i++) await Promise.resolve();
     assert.deepEqual(lines, [{ id: "a", role: "learner", text: "A park." }]);
-    assert.deepEqual(remote.sent.map(event => event.type), ["session.update"]);
+    assert.deepEqual(remote.sent.map(event => event.type), ["session.update", "input_audio_buffer.commit"]);
     assert.equal(result?.reason, "");
     assert.deepEqual(result?.final, lines);
     assert.equal(result?.bundle?.part, 2);
@@ -91,6 +91,7 @@ test("VAD Part 2 records learner audio and builds a practice bundle without real
     assert.equal(result?.bundle?.answers[0].audio, true);
     assert.ok(result?.bundle?.audio["P2-1"] instanceof Blob);
     assert.ok(closed);
+    assert.ok(stopped);
     assert.equal(remote.readyState, "closed");
   } finally {
     call.interrupt();
@@ -177,7 +178,7 @@ test("SpeakingCall.finish() clears pendingTranscripts after drain timeout and re
     remote.emit("input_audio_buffer.speech_started", { item_id: "u2" });
     call.finish();
     assert.equal(result, undefined);
-    t.mock.timers.tick(4_000);
+    t.mock.timers.tick(5_000);
     for (let i = 0; i < 5; i++) await Promise.resolve();
     const done = result as { final: SpeakingLine[]; bundle: SpeakingPracticeBundle | null; reason: string } | undefined;
     assert.ok(done);
@@ -185,6 +186,66 @@ test("SpeakingCall.finish() clears pendingTranscripts after drain timeout and re
     assert.equal(done.bundle?.answers.length, 1);
     assert.equal(done.bundle?.answers[0].transcript, "I enjoy the parks near my home.");
     assert.equal(done.bundle?.answers[0].audio, false);
+  } finally {
+    call.interrupt();
+    Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+    Reflect.deleteProperty(navigator, "mediaDevices");
+  }
+});
+
+test("practice mutes the microphone while the examiner responds and ignores residual echo", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const local = new Channel(), remote = new Channel();
+  let track: { enabled: boolean; stop(): void } | undefined;
+  class Peer {
+    connectionState = "connected";
+    iceGatheringState = "complete";
+    localDescription = { sdp: "v=0\r\na=candidate:1 1 UDP 1 127.0.0.1 3478 typ host\r\n" };
+    ondatachannel?: (event: { channel: Channel }) => void;
+    createDataChannel() { return local; }
+    addTransceiver() { return { sender: { async replaceTrack() {} } }; }
+    async createOffer() { return this.localDescription; }
+    async setLocalDescription() {}
+    async setRemoteDescription() { this.ondatachannel?.({ channel: remote }); }
+    getReceivers() { return []; }
+    close() {}
+  }
+  Object.defineProperty(globalThis, "RTCPeerConnection", { value: Peer, configurable: true });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    async getUserMedia() {
+      track = { enabled: true, stop() {} };
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
+    },
+  } });
+  t.mock.method(api, "speakingOffer", async () => ({ answer: "answer", callId: null, voice: null }));
+
+  let lines: SpeakingLine[] = [];
+  const call = new SpeakingCall(1, parts[1].topics[0], {
+    phase() {}, status() {}, audio() {}, lines: value => { lines = value; }, finished() {},
+  }, { createRecorder: async () => null });
+  try {
+    await call.start();
+    remote.emit("session.created");
+    remote.emit("session.updated");
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.ok(track);
+    assert.equal(track.enabled, true);
+
+    remote.emit("response.created", { response: { id: "examiner-1" } });
+    assert.equal(track.enabled, false);
+
+    remote.emit("input_audio_buffer.speech_started", { item_id: "echo-1" });
+    remote.emit("input_audio_buffer.speech_stopped", { item_id: "echo-1" });
+    remote.emit("input_audio_buffer.committed", { item_id: "echo-1" });
+    remote.emit("conversation.item.input_audio_transcription.completed", {
+      item_id: "echo-1", transcript: "This is the examiner.",
+    });
+    assert.deepEqual(lines, []);
+
+    remote.emit("response.done", { response: { id: "examiner-1", status: "completed" } });
+    t.mock.timers.tick(900);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.equal(track.enabled, true);
   } finally {
     call.interrupt();
     Reflect.deleteProperty(globalThis, "RTCPeerConnection");

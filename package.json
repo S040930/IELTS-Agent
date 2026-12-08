@@ -16,6 +16,7 @@
     "content:tag-parts": "node --import tsx tools/tag-parts.ts",
     "content:export": "node --import tsx tools/export-demo-content.ts",
     "content:upload-cloud": "node --import tsx tools/upload-cloud-content.ts",
+    "speaking:cleanup": "node --import tsx tools/cleanup-speaking-uploads.ts",
     "cloud:migrate": "node --import tsx tools/migrate-cloud.ts",
     "typecheck": "tsc --noEmit"
   },

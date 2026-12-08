@@ -8,8 +8,10 @@ import {
   type SpeakingPart,
 } from "../../src/shared/speaking.js";
 import { speakingMockAssessmentRequest, speakingReviewRequest } from "../../src/shared/speaking-review.js";
+import { readBody, readMultipart } from "../http-body.js";
 import { HttpError } from "../http-error.js";
 import { omniAssessmentUsage, type MeasuredUsage } from "./model-usage.js";
+import { isMp3 } from "./mp3.js";
 import {
   assessmentModel, assessmentReasoningEffort, speakingApiKey, speakingCompletionsUrl,
   speakingConfigurationError, speakingRegion,
@@ -27,43 +29,13 @@ export interface SpeakingAssessment {
   durationMs: number;
 }
 
-function isMp3(bytes: Buffer): boolean {
-  if (bytes.length < 256) return false;
-  if (bytes.subarray(0, 3).toString("ascii") === "ID3") return true;
-  return bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0;
-}
-
-async function readBody(req: IncomingMessage): Promise<Buffer> {
-  const declared = Number(req.headers["content-length"] ?? 0);
-  if (Number.isFinite(declared) && declared > maxAssessmentBytes) {
-    throw new HttpError("提交的评分原声过大，请缩短作答后重试。", 413);
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const data of req) {
-    const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    size += chunk.byteLength;
-    if (size > maxAssessmentBytes) throw new HttpError("提交的评分原声过大，请缩短作答后重试。", 413);
-    chunks.push(chunk);
-  }
-  if (size === 0) throw new HttpError("评分请求为空。", 400);
-  return Buffer.concat(chunks);
-}
-
 async function readForm(req: IncomingMessage): Promise<FormData> {
-  const header = req.headers["content-type"];
-  const contentType = Array.isArray(header) ? header[0] : header;
-  if (!contentType || !contentType.toLowerCase().startsWith("multipart/form-data")) {
-    throw new HttpError("口语终评需要 multipart 表单。", 415);
-  }
-  const body = await readBody(req);
-  try {
-    return await new Request("http://localhost", {
-      method: "POST", headers: { "content-type": contentType }, body: new Uint8Array(body),
-    }).formData();
-  } catch {
-    throw new HttpError("口语终评表单无法解析。", 400);
-  }
+  return readMultipart(req, maxAssessmentBytes, {
+    tooLarge: "提交的评分原声过大，请缩短作答后重试。",
+    empty: "评分请求为空。",
+    notMultipart: "口语终评需要 multipart 表单。",
+    malformed: "口语终评表单无法解析。",
+  });
 }
 
 async function manifestAudio(manifest: MockAssessmentManifest, form: FormData): Promise<Map<string, Buffer>> {
@@ -179,6 +151,7 @@ async function requestOmniStream(
         stream: true,
         stream_options: { include_usage: true },
         modalities: ["text"],
+        response_format: { type: "json_object" },
         reasoning_effort: reasoningEffort,
         messages: [{ role: "user", content }],
       }),
@@ -238,7 +211,10 @@ export async function assessSpeakingPractice(
     catch { throw new HttpError("口语复盘清单不是有效 JSON。", 400); }
     return assessSpeakingPracticePayload(parsed, locale, loadAdviceContext, form);
   }
-  const body = await readBody(req);
+  const body = await readBody(req, maxAssessmentBytes, {
+    tooLarge: "提交的评分原声过大，请缩短作答后重试。",
+    empty: "评分请求为空。",
+  });
   let parsed: unknown;
   try { parsed = JSON.parse(body.toString("utf8")); }
   catch { throw new HttpError("口语复盘请求不是有效 JSON。", 400); }
@@ -336,26 +312,14 @@ export async function assessSpeakingPracticePayload(
   };
 }
 
-/**
- * Reads a bounded multipart upload of per-turn MP3 recordings, asks the
- * non-realtime Omni model to assess the whole test, and returns validated output.
- */
-export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "en"): Promise<SpeakingAssessment> {
-  const form = await readForm(req);
-  const rawManifest = form.get("manifest");
-  if (typeof rawManifest !== "string" || rawManifest.length > 200_000) throw new HttpError("口语终评清单无效。", 400);
-  let parsed: unknown;
-  try { parsed = JSON.parse(rawManifest); }
-  catch { throw new HttpError("口语终评清单不是有效 JSON。", 400); }
-  const manifest = parseMockAssessmentManifest(parsed);
-  if (!manifest) throw new HttpError("口语终评清单无效。", 400);
-  const audio = await manifestAudio(manifest, form);
-
-  const requestIdValue = form.get("requestId");
-  const requestId = typeof requestIdValue === "string" && /^[a-f0-9-]{36}$/i.test(requestIdValue)
-    ? requestIdValue.toLowerCase()
-    : randomUUID();
-
+/** Runs the shared whole-test assessment over already validated per-turn audio. */
+export async function assessSpeakingMockAudio(input: {
+  manifest: MockAssessmentManifest;
+  audio: Map<string, Buffer>;
+  requestId: string;
+  locale: "zh" | "en";
+}): Promise<SpeakingAssessment> {
+  const { manifest, audio, requestId, locale } = input;
   const review = speakingMockAssessmentRequest(locale, manifest);
   if (!review.hasAudio) throw new HttpError("评分需要至少一段作答原声。", 400);
   const content = review.content.map(block => block.type === "text"
@@ -387,4 +351,27 @@ export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "e
   }));
   if (!result) throw new HttpError("评分服务未返回可用的终评结果。", 502);
   return { result, model: completion.model, usage: completion.usage, requestId, durationMs: completion.durationMs };
+}
+
+/**
+ * Reads a bounded multipart upload of per-turn MP3 recordings, asks the
+ * non-realtime Omni model to assess the whole test, and returns validated output.
+ */
+export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "en"): Promise<SpeakingAssessment> {
+  const form = await readForm(req);
+  const rawManifest = form.get("manifest");
+  if (typeof rawManifest !== "string" || rawManifest.length > 200_000) throw new HttpError("口语终评清单无效。", 400);
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawManifest); }
+  catch { throw new HttpError("口语终评清单不是有效 JSON。", 400); }
+  const manifest = parseMockAssessmentManifest(parsed);
+  if (!manifest) throw new HttpError("口语终评清单无效。", 400);
+  const audio = await manifestAudio(manifest, form);
+
+  const requestIdValue = form.get("requestId");
+  const requestId = typeof requestIdValue === "string" && /^[a-f0-9-]{36}$/i.test(requestIdValue)
+    ? requestIdValue.toLowerCase()
+    : randomUUID();
+
+  return assessSpeakingMockAudio({ manifest, audio, requestId, locale });
 }

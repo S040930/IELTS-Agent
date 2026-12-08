@@ -1,6 +1,6 @@
 import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
 import { initializeAccountAvatars, initializeAccounts, migrateAccountEmails, migrateUsageCosts, type Query } from "./accounts-store.js";
-import type { SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
+import type { MockAssessmentResult, SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
 import { randomUUID } from "node:crypto";
 import type { Client } from "@neondatabase/serverless";
 import type {
@@ -16,6 +16,15 @@ import { coachMessageId } from "../src/shared/coach.js";
 import { parseStoredJson as parse } from "./store-json.js";
 import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
 import { rebuildReviewScheduleEntries, type ReviewAttemptRow } from "./services/review-rebuild.js";
+import type { MeasuredUsage } from "./services/model-usage.js";
+import {
+  SPEAKING_MOCK_LIMITS,
+  type ClaimSpeakingMockResult,
+  type ReserveSpeakingMockResult,
+  type SpeakingMockBatchEntry,
+  type SpeakingMockExamRecord,
+  type SpeakingMockExamStatus,
+} from "./speaking-mock-types.js";
 
 type Row = Record<string, unknown>;
 type QueryClient = Pick<Client, "query">;
@@ -96,6 +105,177 @@ export class PostgresLearningStore implements LearningRepository {
     return result.rowCount === 1;
   }
 
+  private speakingMockExamRow(row: Row): SpeakingMockExamRecord {
+    const batches = parse<SpeakingMockBatchEntry[]>(row.batches_json, []);
+    const result = parse<MockAssessmentResult | null>(row.result_json, null);
+    const usage = parse<MeasuredUsage | null>(row.usage_json, null);
+    return {
+      userId: String(row.user_id), examId: String(row.exam_id),
+      status: String(row.status) as SpeakingMockExamStatus,
+      batches: Array.isArray(batches) ? batches : [],
+      clipCount: Number(row.clip_count ?? 0), totalBytes: Number(row.total_bytes ?? 0),
+      ...(row.manifest_hash ? { manifestHash: String(row.manifest_hash) } : {}),
+      ...(result ? { result } : {}),
+      ...(row.model ? { model: String(row.model) } : {}),
+      ...(usage ? { usage } : {}),
+      ...(row.error ? { error: String(row.error) } : {}),
+      createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+      ...(row.claimed_at ? { claimedAt: String(row.claimed_at) } : {}),
+    };
+  }
+
+  private async withSpeakingMockExamLock<T>(
+    examId: string,
+    action: (row: Row | undefined) => Promise<T>,
+  ): Promise<T> {
+    await this.client.query("BEGIN");
+    try {
+      await this.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1295337003))", [this.userId]);
+      const row = await this.one("SELECT * FROM speaking_mock_exams WHERE user_id=$1 AND exam_id=$2 FOR UPDATE", [this.userId, examId]);
+      const result = await action(row);
+      await this.client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await this.client.query("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async speakingMockExam(examId: string): Promise<SpeakingMockExamRecord | undefined> {
+    const row = await this.one("SELECT * FROM speaking_mock_exams WHERE user_id=$1 AND exam_id=$2", [this.userId, examId]);
+    return row ? this.speakingMockExamRow(row) : undefined;
+  }
+
+  async reserveSpeakingMockBatch(examId: string, batch: {
+    index: number; bytes: number; sampleIds: string[];
+  }, nowValue: string, limits: { maxExamBytes: number; maxUserBytes: number; maxGlobalBytes: number }): Promise<ReserveSpeakingMockResult> {
+    return this.withSpeakingMockExamLock(examId, async (row) => {
+      const existing = row ? this.speakingMockExamRow(row) : undefined;
+      if (existing?.status === "abandoned") return { status: "expired" as const };
+      if (existing && (existing.status === "completed" || existing.status === "assessing")) {
+        return { status: "busy" as const };
+      }
+      const batches = (existing?.batches ?? []).filter(item => item.index !== batch.index);
+      batches.push({ index: batch.index, bytes: batch.bytes, sampleIds: [...batch.sampleIds], stored: false });
+      batches.sort((left, right) => left.index - right.index);
+      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
+      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      if (batches.length > SPEAKING_MOCK_LIMITS.maxBatches || clipCount > SPEAKING_MOCK_LIMITS.maxClips ||
+          totalBytes > limits.maxExamBytes) {
+        return { status: "over_limit" as const, scope: "exam" as const };
+      }
+      const active = "('uploading','assessing','failed','abandoned')";
+      const userRow = await this.one(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
+        WHERE user_id=$1 AND status IN ${active}`, [this.userId]);
+      const globalRow = await this.one(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
+        WHERE status IN ${active}`);
+      const userBytes = Number(userRow?.bytes ?? 0) - (existing?.totalBytes ?? 0) + totalBytes;
+      const globalBytes = Number(globalRow?.bytes ?? 0) - (existing?.totalBytes ?? 0) + totalBytes;
+      if (userBytes > limits.maxUserBytes) return { status: "over_limit" as const, scope: "user" as const };
+      if (globalBytes > limits.maxGlobalBytes) return { status: "over_limit" as const, scope: "global" as const };
+      if (existing) {
+        await this.client.query(`UPDATE speaking_mock_exams SET status='uploading', batches_json=$3, clip_count=$4,
+          total_bytes=$5, updated_at=$6, claimed_at=NULL, error=NULL WHERE user_id=$1 AND exam_id=$2`,
+          [this.userId, examId, JSON.stringify(batches), clipCount, totalBytes, nowValue]);
+      } else {
+        await this.client.query(`INSERT INTO speaking_mock_exams
+          (user_id, exam_id, status, batches_json, clip_count, total_bytes, created_at, updated_at)
+          VALUES ($1,$2,'uploading',$3,$4,$5,$6,$6)`,
+          [this.userId, examId, JSON.stringify(batches), clipCount, totalBytes, nowValue]);
+      }
+      const saved = await this.one("SELECT * FROM speaking_mock_exams WHERE user_id=$1 AND exam_id=$2", [this.userId, examId]);
+      return { status: "ok" as const, exam: this.speakingMockExamRow(saved!) };
+    });
+  }
+
+  async markSpeakingMockBatchStored(examId: string, index: number, nowValue: string): Promise<void> {
+    await this.withSpeakingMockExamLock(examId, async (row) => {
+      if (!row) return;
+      const record = this.speakingMockExamRow(row);
+      let changed = false;
+      const batches = record.batches.map(item => {
+        if (item.index !== index || item.stored) return item;
+        changed = true;
+        return { ...item, stored: true };
+      });
+      if (!changed) return;
+      await this.client.query("UPDATE speaking_mock_exams SET batches_json=$3, updated_at=$4 WHERE user_id=$1 AND exam_id=$2",
+        [this.userId, examId, JSON.stringify(batches), nowValue]);
+    });
+  }
+
+  async removeSpeakingMockBatch(examId: string, index: number, nowValue: string): Promise<void> {
+    await this.withSpeakingMockExamLock(examId, async (row) => {
+      if (!row) return;
+      const record = this.speakingMockExamRow(row);
+      const batches = record.batches.filter(item => item.index !== index);
+      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
+      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      await this.client.query(`UPDATE speaking_mock_exams SET batches_json=$3, clip_count=$4, total_bytes=$5, updated_at=$6
+        WHERE user_id=$1 AND exam_id=$2`, [this.userId, examId, JSON.stringify(batches), clipCount, totalBytes, nowValue]);
+    });
+  }
+
+  async claimSpeakingMockAssessment(examId: string, manifestHash: string, nowValue: string, staleBefore: string): Promise<ClaimSpeakingMockResult> {
+    return this.withSpeakingMockExamLock(examId, async (row) => {
+      if (!row) return { status: "expired" as const };
+      const record = this.speakingMockExamRow(row);
+      if (record.status === "abandoned") return { status: "expired" as const };
+      if (record.manifestHash && record.manifestHash !== manifestHash) {
+        return { status: "conflict" as const };
+      }
+      if (record.status === "completed") return { status: "completed" as const, exam: record };
+      if (record.status === "assessing" && record.claimedAt && record.claimedAt >= staleBefore) {
+        return { status: "busy" as const };
+      }
+      await this.client.query(`UPDATE speaking_mock_exams SET status='assessing', claimed_at=$3, updated_at=$3,
+        manifest_hash=COALESCE(manifest_hash, $4), error=NULL WHERE user_id=$1 AND exam_id=$2`,
+        [this.userId, examId, nowValue, manifestHash]);
+      return { status: "claimed" as const };
+    });
+  }
+
+  async completeSpeakingMockAssessment(examId: string, result: MockAssessmentResult, model: string,
+    usage: MeasuredUsage, nowValue: string): Promise<void> {
+    await this.client.query(`UPDATE speaking_mock_exams SET status='completed', result_json=$3, model=$4, usage_json=$5,
+      updated_at=$6, error=NULL WHERE user_id=$1 AND exam_id=$2`,
+      [this.userId, examId, JSON.stringify(result), model, JSON.stringify(usage), nowValue]);
+  }
+
+  async failSpeakingMockAssessment(examId: string, error: string, nowValue: string): Promise<void> {
+    await this.client.query(`UPDATE speaking_mock_exams SET status='failed', error=$3, updated_at=$4, claimed_at=NULL
+      WHERE user_id=$1 AND exam_id=$2`, [this.userId, examId, error.slice(0, 1000), nowValue]);
+  }
+
+  async abandonSpeakingMockExam(examId: string, nowValue: string): Promise<void> {
+    await this.client.query(`UPDATE speaking_mock_exams SET status='abandoned', updated_at=$3, claimed_at=NULL
+      WHERE user_id=$1 AND exam_id=$2`, [this.userId, examId, nowValue]);
+  }
+
+  async deleteSpeakingMockExam(examId: string): Promise<void> {
+    await this.client.query("DELETE FROM speaking_mock_exams WHERE user_id=$1 AND exam_id=$2", [this.userId, examId]);
+  }
+
+  async speakingMockActiveBytesGlobal(): Promise<number> {
+    const row = await this.one(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
+      WHERE status IN ('uploading','assessing','failed','abandoned')`);
+    return Number(row?.bytes ?? 0);
+  }
+
+  async expiredSpeakingMockExams(cutoff: string, statuses: readonly SpeakingMockExamStatus[], limit: number): Promise<Array<{
+    userId: string; examId: string; status: SpeakingMockExamStatus;
+  }>> {
+    if (!statuses.length) return [];
+    const placeholders = statuses.map((_, index) => `$${index + 1}`).join(",");
+    const rows = await this.rows(`SELECT user_id, exam_id, status FROM speaking_mock_exams
+      WHERE status IN (${placeholders}) AND updated_at < $${statuses.length + 1}
+      ORDER BY updated_at LIMIT $${statuses.length + 2}`,
+      [...statuses, cutoff, limit]);
+    return rows.map(row => ({
+      userId: String(row.user_id), examId: String(row.exam_id), status: String(row.status) as SpeakingMockExamStatus,
+    }));
+  }
+
   constructor(private readonly client: QueryClient, private readonly userId = "local-learner") {}
 
   private async migrateLearningSchema(): Promise<void> {
@@ -128,6 +308,15 @@ export class PostgresLearningStore implements LearningRepository {
         id TEXT PRIMARY KEY, part INTEGER NOT NULL, topic TEXT NOT NULL, ended_at TEXT NOT NULL, record_json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS speaking_recent ON speaking_sessions(ended_at);
+      CREATE TABLE IF NOT EXISTS speaking_mock_exams (
+        user_id TEXT NOT NULL, exam_id TEXT NOT NULL, status TEXT NOT NULL,
+        batches_json TEXT NOT NULL DEFAULT '[]', clip_count INTEGER NOT NULL DEFAULT 0,
+        total_bytes BIGINT NOT NULL DEFAULT 0, manifest_hash TEXT, result_json TEXT,
+        usage_json TEXT, model TEXT, error TEXT, created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL, claimed_at TEXT, PRIMARY KEY (user_id, exam_id)
+      );
+      CREATE INDEX IF NOT EXISTS speaking_mock_exams_status_updated ON speaking_mock_exams(status, updated_at);
+      CREATE INDEX IF NOT EXISTS speaking_mock_exams_user_updated ON speaking_mock_exams(user_id, updated_at);
       CREATE TABLE IF NOT EXISTS causes (
         id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, question_id TEXT NOT NULL,
         skill_tag TEXT NOT NULL, cause TEXT NOT NULL, confirmed_at TEXT NOT NULL
@@ -214,6 +403,18 @@ export class PostgresLearningStore implements LearningRepository {
       if (!await this.one("SELECT version FROM ielts_schema_version WHERE version=3")) {
         await migrateUsageCosts(query, "postgres");
         await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (3)");
+      }
+      if (!await this.one("SELECT version FROM ielts_schema_version WHERE version=4")) {
+        await this.client.query(`CREATE TABLE IF NOT EXISTS speaking_mock_exams (
+          user_id TEXT NOT NULL, exam_id TEXT NOT NULL, status TEXT NOT NULL,
+          batches_json TEXT NOT NULL DEFAULT '[]', clip_count INTEGER NOT NULL DEFAULT 0,
+          total_bytes BIGINT NOT NULL DEFAULT 0, manifest_hash TEXT, result_json TEXT,
+          usage_json TEXT, model TEXT, error TEXT, created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL, claimed_at TEXT, PRIMARY KEY (user_id, exam_id)
+        )`);
+        await this.client.query("CREATE INDEX IF NOT EXISTS speaking_mock_exams_status_updated ON speaking_mock_exams(status, updated_at)");
+        await this.client.query("CREATE INDEX IF NOT EXISTS speaking_mock_exams_user_updated ON speaking_mock_exams(user_id, updated_at)");
+        await this.client.query("INSERT INTO ielts_schema_version (version) VALUES (4)");
       }
       await this.client.query("CREATE TABLE IF NOT EXISTS memory_settings (user_id TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL)");
       await this.client.query(`CREATE TABLE IF NOT EXISTS learning_memories (

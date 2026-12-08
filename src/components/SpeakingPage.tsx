@@ -6,9 +6,11 @@ import type { MessageKey } from "../i18n/types.js";
 import { api, ApiError } from "../services/api.js";
 import { SpeakingCall, type CallPhase } from "../services/speaking-call.js";
 import { checkSpeakingMicrophone, SpeakingMockCall, type MockStage, type MockStatus, type SpeakingMockBundle } from "../services/speaking-mock-call.js";
+import { prepareSpeakingUpload, type PreparedSpeakingUpload } from "../shared/speaking-upload.js";
+import { uploadSpeakingMockAudio, type UploadProgress } from "../services/speaking-upload.js";
 import { bankTopics, drawSpeakingMock, parts, speakingTopicTitle, type SpeakingDemoTopic, type SpeakingMockPaper } from "../services/speaking-topics.js";
 import type {
-  MockAssessmentResult, SpeakingLine, SpeakingMockRecord, SpeakingPart,
+  MockAssessmentResult, SpeakingLine, SpeakingMockRecord, SpeakingPart, SpeakingRecord,
   SpeakingReviewFailure, SpeakingSessionRecord, SpeakingSessionSummary, SpeakingTopicBank,
 } from "../shared/speaking.js";
 import { SpeakingDemo } from "./SpeakingDemo.js";
@@ -35,9 +37,22 @@ const mockStatusKeys: Record<MockStatus, MessageKey> = {
   reviewing: "mock.speakingPackaging",
 };
 
-type ReviewStatus = "assessing" | "assessment_failed" | "saving" | "saved" | "save_failed";
+type ReviewStatus = "uploading" | "upload_failed" | "assessing" | "assessment_failed" | "saving" | "saved" | "save_failed";
 type Review = { record: SpeakingSessionRecord; status: ReviewStatus };
-type PendingAssessment = { bundle: SpeakingMockBundle; record: SpeakingMockRecord };
+type PendingAssessment = {
+  bundle: SpeakingMockBundle;
+  record: SpeakingMockRecord;
+  stage: "upload" | "assess";
+  prepared?: PreparedSpeakingUpload;
+  completedBatches: Set<number>;
+};
+type PracticeReviewRequest = FormData | {
+  part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[];
+};
+type PendingPracticeReview = {
+  record: SpeakingRecord;
+  request: PracticeReviewRequest;
+};
 
 function classifyAssessmentError(error: unknown): SpeakingReviewFailure {
   if (error instanceof ApiError) {
@@ -70,6 +85,8 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
   const [speakerReady, setSpeakerReady] = useState(false);
   const [speakerPlayed, setSpeakerPlayed] = useState(false);
   const [micStatus, setMicStatus] = useState<"idle" | "checking" | "ready">("idle");
+  const [microphoneId, setMicrophoneId] = useState("");
+  const [microphones, setMicrophones] = useState<Array<{ id: string; label: string }>>([]);
   const [mockStage, setMockStage] = useState<MockStage>();
   const [mockRetry, setMockRetry] = useState(false);
   const seasonalTopics = useMemo(() => !mock && bank ? bankTopics(bank, part) : [], [mock, bank, part]);
@@ -83,13 +100,19 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
   const [configuration, setConfiguration] = useState<string | null | undefined>(undefined);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [review, setReview] = useState<Review>();
+  const [practiceReview, setPracticeReview] = useState<PendingPracticeReview>();
+  const [practiceRetrying, setPracticeRetrying] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress>();
   const currentReview = useRef<Review | undefined>(undefined);
   const pendingAssessment = useRef<PendingAssessment | null>(null);
+  const pendingPractice = useRef<PendingPracticeReview | null>(null);
+  const practiceReviewLock = useRef(false);
   const assessmentLock = useRef(false);
   const assessmentController = useRef<AbortController | null>(null);
   const record = review?.record;
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<CallPhase>();
+  const phaseRef = useRef<CallPhase | undefined>(undefined);
   const [status, setStatus] = useState("");
   const [lines, setLines] = useState<SpeakingLine[]>([]);
   const [muted, setMuted] = useState(false);
@@ -100,6 +123,8 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
   const audio = useRef<HTMLAudioElement>(null);
   const mounted = useRef(false);
   const selection = useRef(0);
+  const recorderWarning = useRef("");
+  const microphoneIdRef = useRef("");
 
   useEffect(() => {
     mounted.current = true;
@@ -113,7 +138,8 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
       micCheck.current?.abort();
       mockCall.current?.interrupt();
       mockCall.current = null;
-      releaseAssessment();
+      pendingPractice.current = null;
+      releaseAssessment({ abandon: true });
     };
   }, []);
   useEffect(() => {
@@ -146,14 +172,28 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     return () => { active = false; window.clearInterval(timer); };
   }, [phase]);
 
+  useEffect(() => { phaseRef.current = phase; }, [phase]);
+  useEffect(() => { microphoneIdRef.current = microphoneId; }, [microphoneId]);
+  useEffect(() => { void refreshMicrophones(); }, []);
+  useEffect(() => {
+    const media = navigator.mediaDevices;
+    if (!media?.addEventListener) return;
+    const onChange = () => { setMicStatus("idle"); void refreshMicrophones(); };
+    media.addEventListener("devicechange", onChange);
+    return () => media.removeEventListener("devicechange", onChange);
+  }, []);
+
   useEffect(() => {
     const protect = () => {
       const status = currentReview.current?.status;
       if (status === "saving") return false;
       if (status === "save_failed") return window.confirm(t("speaking.discardReviewConfirm"));
       if (pendingAssessment.current) {
-        if (!window.confirm(t("mock.assessmentExitConfirm"))) return false;
-        releaseAssessment();
+        const status = currentReview.current?.status;
+        const confirmKey = status === "uploading" || status === "upload_failed"
+          ? "mock.assessmentUploadExitConfirm" : "mock.assessmentExitConfirm";
+        if (!window.confirm(t(confirmKey))) return false;
+        releaseAssessment({ abandon: true });
         showReview();
       }
       if (mockCall.current) {
@@ -169,11 +209,16 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
         call.current.interrupt();
         return !currentReview.current;
       }
+      if (pendingPractice.current) {
+        if (!window.confirm(t("speaking.reviewPendingExitConfirm"))) return false;
+        setPendingPractice(undefined);
+      }
       return true;
     };
     const onUnload = (event: BeforeUnloadEvent) => {
       const status = currentReview.current?.status;
-      if (call.current || mockCall.current || pendingAssessment.current ||
+      if (call.current || mockCall.current || pendingAssessment.current || pendingPractice.current ||
+          phaseRef.current === "reviewing" ||
           status === "assessing" || status === "assessment_failed" || status === "saving" || status === "save_failed") event.preventDefault();
     };
     exitGuard.current = protect;
@@ -189,13 +234,47 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     if (mounted.current) setReview(value);
   }
 
-  function releaseAssessment() {
+  function setPendingPractice(value?: PendingPracticeReview) {
+    pendingPractice.current = value ?? null;
+    if (mounted.current) {
+      setPracticeReview(value);
+      setPracticeRetrying(false);
+    }
+  }
+
+  async function refreshMicrophones() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices
+        .filter(device => device.kind === "audioinput" && Boolean(device.deviceId))
+        .map((device, index) => ({
+          id: device.deviceId,
+          label: device.label || t("speaking.microphoneN", { count: index + 1 }),
+        }));
+      if (!mounted.current) return;
+      setMicrophones(inputs);
+      if (microphoneIdRef.current && !inputs.some(input => input.id === microphoneIdRef.current)) {
+        setMicrophoneId("");
+        setMicStatus("idle");
+      }
+    } catch { /* Device enumeration is optional. */ }
+  }
+
+  function releaseAssessment(options: { abandon?: boolean } = {}) {
     assessmentController.current?.abort();
     assessmentController.current = null;
     const pending = pendingAssessment.current;
     pendingAssessment.current = null;
-    if (pending) {
-      for (const sampleId of Object.keys(pending.bundle.audio)) delete pending.bundle.audio[sampleId];
+    if (mounted.current) setUploadProgress(undefined);
+    if (!pending) return;
+    const status = currentReview.current?.status;
+    if (options.abandon === true && status !== "assessing") {
+      void api.deleteSpeakingMockUploads(pending.record.id, true).catch(() => undefined);
+    }
+    for (const sampleId of Object.keys(pending.bundle.audio)) delete pending.bundle.audio[sampleId];
+    if (pending.prepared) {
+      for (const sampleId of Object.keys(pending.prepared.audio)) delete pending.prepared.audio[sampleId];
     }
   }
 
@@ -206,30 +285,74 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     assessmentController.current = controller;
     const assessing: SpeakingMockRecord = { ...pending.record };
     delete assessing.reviewFailure;
-    showReview({ record: assessing, status: "assessing" });
-    if (mounted.current) setError("");
+    pending.record = assessing;
+    const prepared = pending.prepared ??= prepareSpeakingUpload(pending.bundle);
     try {
-      const form = new FormData();
-      form.append("requestId", pending.record.id);
-      form.append("manifest", JSON.stringify(pending.bundle.manifest));
-      for (const [sampleId, blob] of Object.entries(pending.bundle.audio)) {
-        form.append(sampleId, blob, sampleId + ".mp3");
+      if (!prepared.batches.length) {
+        const record: SpeakingMockRecord = { ...pending.record, reviewFailure: "unavailable" };
+        if (mounted.current) setError(t("mock.assessmentUnavailable"));
+        releaseAssessment({ abandon: true });
+        await save(record);
+        return;
       }
-      const result: MockAssessmentResult = await api.assessSpeakingMock(form, controller.signal);
-      if (!mounted.current) return;
+      if (pending.stage !== "assess") {
+        pending.stage = "upload";
+        showReview({ record: pending.record, status: "uploading" });
+        if (mounted.current) setError("");
+        try {
+          await uploadSpeakingMockAudio(pending.record.id, prepared, {
+            signal: controller.signal,
+            completed: pending.completedBatches,
+            uploadBatch: (form, signal) => api.uploadSpeakingMockBatch(form, signal),
+            onProgress: progress => { if (mounted.current) setUploadProgress(progress); },
+          });
+        } catch (reason) {
+          if (!mounted.current || controller.signal.aborted) return;
+          setError(message(reason));
+          showReview({ record: pending.record, status: "upload_failed" });
+          return;
+        }
+      }
+      if (!mounted.current || controller.signal.aborted) return;
+      pending.stage = "assess";
+      if (mounted.current) { setUploadProgress(undefined); setError(""); }
+      showReview({ record: pending.record, status: "assessing" });
+      let result: MockAssessmentResult;
+      try {
+        result = await api.assessSpeakingMockJson(pending.record.id, prepared.manifest, controller.signal);
+      } catch (reason) {
+        if (!mounted.current || controller.signal.aborted) return;
+        if (reason instanceof ApiError && reason.code === "upload_incomplete") {
+          pending.completedBatches.clear();
+          pending.stage = "upload";
+          setError(t("mock.uploadIncomplete"));
+          showReview({ record: pending.record, status: "upload_failed" });
+          return;
+        }
+        if (reason instanceof ApiError && reason.code === "upload_expired") {
+          setError(t("mock.uploadExpired"));
+        } else if (reason instanceof ApiError && reason.code === "assessment_busy") {
+          setError(t("mock.assessmentBusy"));
+        } else if (reason instanceof ApiError && reason.code === "upload_quota") {
+          setError(t("mock.uploadQuota"));
+        } else {
+          const failure = classifyAssessmentError(reason);
+          pending.record = { ...pending.record, reviewFailure: failure };
+          setError(message(reason));
+        }
+        showReview({ record: pending.record, status: "assessment_failed" });
+        return;
+      }
+      // Save even if the page unmounted while the assessment was running; the
+      // server result would otherwise be unreachable after the temporary audio
+      // is deleted.
       const record: SpeakingMockRecord = {
         ...pending.record, feedback: result.feedback,
         partReviews: result.partReviews, missingAudioParts: result.missingAudioParts,
       };
       delete record.reviewFailure;
-      releaseAssessment();
+      releaseAssessment({ abandon: false });
       await save(record);
-    } catch (reason) {
-      if (!mounted.current || controller.signal.aborted) return;
-      const failure = classifyAssessmentError(reason);
-      pending.record = { ...pending.record, reviewFailure: failure };
-      setError(message(reason));
-      showReview({ record: pending.record, status: "assessment_failed" });
     } finally {
       if (assessmentController.current === controller) assessmentController.current = null;
       assessmentLock.current = false;
@@ -249,7 +372,7 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
       ...pending.record,
       reviewFailure: pending.record.reviewFailure ?? "unavailable",
     };
-    releaseAssessment();
+    releaseAssessment({ abandon: true });
     void save(record);
   }
 
@@ -280,8 +403,38 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     }
   }
 
-  function start() {
-    if (call.current || configuration !== null || !topic) return;
+  async function start() {
+    if (call.current || configuration !== null || !topic || practiceReviewLock.current) return;
+    if (pendingPractice.current) {
+      if (!window.confirm(t("speaking.reviewPendingExitConfirm"))) return;
+      setPendingPractice(undefined);
+    }
+    let controller: AbortController | undefined;
+    recorderWarning.current = "";
+    setError("");
+    if (micStatus !== "ready") {
+      controller = new AbortController();
+      micCheck.current = controller;
+      setMicStatus("checking");
+      try {
+        await checkSpeakingMicrophone(controller.signal, microphoneId || undefined);
+      } catch (reason) {
+        if (!controller.signal.aborted && mounted.current) {
+          setMicStatus("idle");
+          setError(message(reason));
+        }
+        return;
+      } finally {
+        if (micCheck.current === controller) micCheck.current = null;
+      }
+    }
+    if (!mounted.current || controller?.signal.aborted || call.current) {
+      if (mounted.current) setMicStatus("idle");
+      return;
+    }
+    setMicStatus("idle");
+    if (controller) void refreshMicrophones();
+    setPendingPractice(undefined);
     const id = crypto.randomUUID();
     selection.current++;
     setError(""); setLines([]); setStatus(""); setMuted(false); setNeedsPlay(false);
@@ -289,6 +442,7 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     const topicTitle = speakingTopicTitle(topic, locale);
     const session = new SpeakingCall(part, topic, {
       phase: setPhase, status: setStatus, lines: setLines,
+      warning(value) { recorderWarning.current = value; setError(value); },
       audio(stream) {
         if (audio.current) { audio.current.srcObject = stream; void playAudio(); }
       },
@@ -301,10 +455,10 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
         }
         let finalFeedback = null;
         let finalReason = reason;
+        let reviewRequest: PracticeReviewRequest | undefined;
         if (bundle) {
           try {
             const hasAudio = Object.keys(bundle.audio).length > 0;
-            let requestBody: FormData | { part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[] };
             if (hasAudio) {
               const formData = new FormData();
               formData.append("manifest", JSON.stringify({
@@ -317,9 +471,9 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
               for (const [sampleId, blob] of Object.entries(bundle.audio)) {
                 formData.append(sampleId, blob, `${sampleId}.mp3`);
               }
-              requestBody = formData;
+              reviewRequest = formData;
             } else {
-              requestBody = {
+              reviewRequest = {
                 part: bundle.part,
                 topic: topicTitle,
                 task: bundle.task,
@@ -327,7 +481,7 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
                 answers: bundle.answers.map(item => item.transcript ?? "").filter(Boolean),
               };
             }
-            const response = await api.speakingReview(requestBody);
+            const response = await api.speakingReview(reviewRequest);
             finalFeedback = response.feedback;
             finalReason = "";
           } catch (error) {
@@ -335,15 +489,58 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
           }
         }
         if (mounted.current && selection.current === runSelection) {
-          setPhase(undefined); setError(finalReason);
+          setPhase(undefined);
+          setError([finalReason, recorderWarning.current].filter(Boolean).join(" "));
         }
-        if (!transcript.length && !finalFeedback) return;
-        const result = { id, part, topic: topicTitle, endedAt: new Date().toISOString(), lines: transcript, feedback: finalFeedback };
+        const result: SpeakingRecord = {
+          id, part, topic: topicTitle, endedAt: new Date().toISOString(), lines: transcript, feedback: finalFeedback,
+        };
+        if (finalFeedback) {
+          setPendingPractice(undefined);
+          void save(result);
+          return;
+        }
+        if (reviewRequest) {
+          if (mounted.current && selection.current === runSelection) {
+            setPendingPractice({ record: result, request: reviewRequest });
+          } else if (transcript.length) {
+            void save(result);
+          }
+          return;
+        }
+        if (!transcript.length) return;
         void save(result);
       },
-    });
+    }, { microphoneId: microphoneId || undefined });
     call.current = session;
     void session.start();
+  }
+
+  async function retryPracticeReview() {
+    const pending = pendingPractice.current;
+    if (!pending || practiceReviewLock.current) return;
+    practiceReviewLock.current = true;
+    setPracticeRetrying(true);
+    setError("");
+    try {
+      const response = await api.speakingReview(pending.request);
+      const result: SpeakingRecord = { ...pending.record, feedback: response.feedback };
+      setPendingPractice(undefined);
+      await save(result);
+    } catch (reason) {
+      if (mounted.current) setError(message(reason));
+    } finally {
+      practiceReviewLock.current = false;
+      if (mounted.current) setPracticeRetrying(false);
+    }
+  }
+
+  function savePendingTranscript() {
+    const pending = pendingPractice.current;
+    if (!pending) return;
+    const result: SpeakingRecord = { ...pending.record, feedback: null };
+    setPendingPractice(undefined);
+    void save(result);
   }
 
   async function playSpeakerSample() {
@@ -366,10 +563,15 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     setError("");
     setMicStatus("checking");
     try {
-      await checkSpeakingMicrophone(controller.signal);
-      if (!controller.signal.aborted) setMicStatus("ready");
+      await checkSpeakingMicrophone(controller.signal, microphoneId || undefined);
+      if (!controller.signal.aborted) {
+        setMicStatus("ready");
+        void refreshMicrophones();
+      }
     } catch (reason) {
       if (!controller.signal.aborted) { setMicStatus("idle"); setError(message(reason)); }
+    } finally {
+      if (micCheck.current === controller) micCheck.current = null;
     }
   }
 
@@ -377,11 +579,13 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
     if (mockCall.current || !bank || configuration !== null || micStatus !== "ready") return;
     const paper = mockPaper.current ??= drawSpeakingMock(bank);
     const id = crypto.randomUUID();
-    releaseAssessment();
+    releaseAssessment({ abandon: true });
+    setUploadProgress(undefined);
     setError("");
     setMockRetry(false);
     const session = new SpeakingMockCall(paper, {
       stage: setMockStage,
+      warning: setError,
       audio(stream) {
         if (audio.current) { audio.current.srcObject = stream; void playAudio(); }
       },
@@ -405,11 +609,11 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
           void save(record);
           return;
         }
-        const pending: PendingAssessment = { bundle, record };
+        const pending: PendingAssessment = { bundle, record, stage: "upload", completedBatches: new Set() };
         pendingAssessment.current = pending;
         void assess(pending);
       },
-    });
+    }, undefined, microphoneId || undefined);
     mockCall.current = session;
     void session.start();
   }
@@ -471,7 +675,18 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
   const saveStatus = saving ? <span role="status">{t("speaking.saving")}</span>
     : review?.status === "save_failed" ? <><span role="status">{t("speaking.saveFailed")}</span><button className="button button-primary" onClick={() => void save(review.record)}>{t("speaking.retrySave")}</button></>
     : null;
-  const assessmentStatus = review?.status === "assessing"
+  const assessmentStatus = review?.status === "uploading"
+    ? <p className="speech-meta" role="status">{uploadProgress
+        ? t("mock.uploadProgress", { done: uploadProgress.done, total: uploadProgress.total })
+        : t("mock.uploadPreparing")}</p>
+    : review?.status === "upload_failed" ? <>
+        <p className="speech-notice" role="status">{t("mock.uploadFailed")}</p>
+        <div className="speech-actions">
+          {pendingAssessment.current && <button className="button button-primary" onClick={retryAssessment}>{t("mock.uploadRetry")}</button>}
+          <button className="button button-outline" onClick={saveAssessmentTranscript}>{t("mock.assessmentSaveTranscript")}</button>
+        </div>
+      </>
+    : review?.status === "assessing"
     ? <p className="speech-meta" role="status">{t("mock.assessmentSubmitting")}</p>
     : review?.status === "assessment_failed" ? <>
         <p className="speech-notice" role="status">{t("mock.assessmentFailed")}</p>
@@ -510,6 +725,12 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
           <p>{t(mockRetry ? "mock.speakingRetryNotice" : "mock.speakingPrepNote")}</p>
           <p className="speech-meta">{t("mock.assessmentNote")}</p>
           {bankNotice}
+          <label className="speech-topic">{t("speaking.microphone")}
+            <select disabled={micStatus === "checking"} value={microphoneId} onChange={event => { setMicrophoneId(event.target.value); setMicStatus("idle"); }}>
+              <option value="">{t("speaking.microphoneDefault")}</option>
+              {microphones.map(device => <option key={device.id} value={device.id}>{device.label}</option>)}
+            </select>
+          </label>
           <div className="speech-actions">
             {!speakerReady ? <>
               <button className="button button-outline" onClick={() => void playSpeakerSample()}>{t("mock.speakerTest")}</button>
@@ -558,7 +779,7 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
       </div>
     </> : <>
       {!phase && <div className="speech-segments" style={{ "--seg-index": part - 1 } as CSSProperties} aria-label={t("speaking.segmentsAria")}>{([1, 2, 3] as const).map(value =>
-        <button key={value} aria-pressed={part === value} onClick={() => { if (part !== value) { setPart(value); setTopicId(""); } }}>Part {value}<span>{partTitle(value)}</span></button>)}</div>}
+        <button key={value} aria-pressed={part === value} disabled={micStatus === "checking"} onClick={() => { if (part !== value) { setPart(value); setTopicId(""); } }}>Part {value}<span>{partTitle(value)}</span></button>)}</div>}
       <article className="speech-panel speech-studio">
         <div className="speech-heading"><div><p className="speech-meta">Part {part} · {partTitle(part)}{panelSeason && <> · {panelSeason}</>}</p><h2>{topic ? speakingTopicTitle(topic, locale) : t("speaking.topic")}</h2></div>
           {timed && <span className="speech-clock">{t(phase === "preparing" ? "speaking.preparing" : "speaking.speaking")} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>}</div>
@@ -567,16 +788,33 @@ export function SpeakingPage({ onExitMock, exitGuard, onViewRecords, onNotify }:
           : <p className="speech-question" lang="en">{!phase ? topic.prompt : question}</p>)}
         {!phase ? <>
           <label className="speech-topic">{t("speaking.topic")}
-            <select value={selectedId} onChange={event => setTopicId(event.target.value)}>
+            <select disabled={micStatus === "checking"} value={selectedId} onChange={event => setTopicId(event.target.value)}>
               {!bank && <option value="" disabled>{t(bankError ? "speaking.selectTopic" : "speaking.bankLoading")}</option>}
               {bank && <optgroup label={seasonLabel}>{seasonalTopics.map(entry => <option key={entry.id} value={entry.id}>{entry.title[locale]}</option>)}</optgroup>}
               <optgroup label={t("speaking.demoGroup")}>{demos.map(entry => <option key={entry.demo} value={entry.demo}>{speakingTopicTitle(entry, locale)}</option>)}</optgroup>
             </select>
           </label>
+          <label className="speech-topic">{t("speaking.microphone")}
+            <select disabled={micStatus === "checking"} value={microphoneId} onChange={event => { setMicrophoneId(event.target.value); setMicStatus("idle"); }}>
+              <option value="">{t("speaking.microphoneDefault")}</option>
+              {microphones.map(device => <option key={device.id} value={device.id}>{device.label}</option>)}
+            </select>
+          </label>
           {bankNotice}
+          {practiceReview && <div className="speech-pending">
+            <p className="speech-notice" role="status">{t("speaking.reviewPending")}</p>
+            <Transcript lines={practiceReview.record.lines} />
+            <div className="speech-actions">
+              <button className="button button-primary" disabled={practiceRetrying} onClick={() => void retryPracticeReview()}>{t(practiceRetrying ? "speaking.reviewRetrying" : "speaking.retryReview")}</button>
+              {practiceReview.record.lines.length > 0 && <button className="button button-outline" disabled={practiceRetrying} onClick={savePendingTranscript}>{t("speaking.saveTranscriptOnly")}</button>}
+            </div>
+          </div>}
           <p className="speech-meta">{part === 2 && t("speaking.part2Note")}{t("speaking.setupNote")}</p>
-          <div className="speech-actions"><button className={"button " + (blocked ? "button-outline" : "button-primary")} disabled={blocked || !topic} onClick={() => start()}><Icon name="mic" size={18} />{t("speaking.start")}</button>
-          {topic && "demo" in topic && <button className={"button " + (blocked ? "button-primary" : "button-outline")} onClick={() => { selection.current++; setError(""); setDemo(topic); }}><Icon name="play" size={16} />{t("speaking.playDemo")}</button>}
+          {micStatus === "checking" ? <p className="speech-meta" role="status">{t("speaking.micCheckingHint")}</p>
+            : micStatus === "ready" ? <p className="speech-meta" role="status">{t("mock.speakingMicReady")}</p> : null}
+          <div className="speech-actions"><button className={"button " + (blocked ? "button-outline" : "button-primary")} disabled={blocked || !topic || micStatus === "checking" || practiceRetrying} onClick={() => void start()}><Icon name="mic" size={18} />{t(micStatus === "checking" ? "speaking.micChecking" : "speaking.start")}</button>
+          <button className="button button-outline" disabled={micStatus === "checking"} onClick={() => void checkMic()}><Icon name="mic" size={18} />{t("mock.speakingMicCheck")}</button>
+          {topic && "demo" in topic && <button className={"button " + (blocked ? "button-primary" : "button-outline")} disabled={practiceRetrying || micStatus === "checking"} onClick={() => { selection.current++; setError(""); setDemo(topic); }}><Icon name="play" size={16} />{t("speaking.playDemo")}</button>}
           {configNotice}</div>
         </> : <>
           <div className="speech-signal" data-active={phase === "speaking" || phase === "preparing" ? "true" : undefined}><div className="speech-wave" aria-hidden="true">

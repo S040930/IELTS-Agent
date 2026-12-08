@@ -10,6 +10,9 @@
       "maxDuration": 180
     }
   },
+  "crons": [
+    { "path": "/api/maintenance/speaking-temp", "schedule": "0 19 * * *" }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api/[...path]?path=:path*" },
     { "source": "/media/:path*", "destination": "/api/[...path]?path=media/:path*" },

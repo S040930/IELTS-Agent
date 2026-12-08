@@ -31,13 +31,17 @@ interface ConnectionEvents {
   failed: (reason: string) => void;
 }
 
-export async function speakingMicrophone(): Promise<MediaStream> {
+export async function speakingMicrophone(deviceId?: string): Promise<MediaStream> {
   try {
     if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") throw new Error(t("speaking.error.unsupported"));
-    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true }, video: false });
+    const audio: MediaTrackConstraints = { echoCancellation: true };
+    if (deviceId) audio.deviceId = { exact: deviceId };
+    return await navigator.mediaDevices.getUserMedia({ audio, video: false });
   } catch (error) {
     if (error instanceof Error && error.name === "NotAllowedError") throw new Error(t("speaking.error.micDenied"));
-    if (error instanceof Error && error.name === "NotFoundError") throw new Error(t("speaking.error.micMissing"));
+    if (error instanceof Error && (error.name === "NotFoundError" || error.name === "OverconstrainedError")) {
+      throw new Error(t("speaking.error.micMissing"));
+    }
     throw error;
   }
 }

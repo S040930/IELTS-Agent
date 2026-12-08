@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { readBody } from "./http-body.js";
 import { HttpError } from "./http-error.js";
 
 export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -7,16 +8,9 @@ export function sendJson(res: ServerResponse, status: number, payload: unknown):
 }
 
 export async function readJson(req: IncomingMessage, maxBytes = 1_500_000): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const data of req) {
-    const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    size += chunk.byteLength;
-    if (size > maxBytes) throw new HttpError("提交的内容过大，请缩小文件后重试。", 413);
-    chunks.push(chunk);
-  }
+  const body = await readBody(req, maxBytes, { empty: null });
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    const parsed: unknown = JSON.parse(body.toString("utf8") || "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
     return parsed as Record<string, unknown>;
   } catch { throw new HttpError("请求内容不是有效 JSON。"); }
