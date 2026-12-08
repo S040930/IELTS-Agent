@@ -10,6 +10,8 @@ import { HttpError, errorResponse } from "../server/http-error.js";
 import { requestLocale, translateServerMessage } from "../server/i18n.js";
 import { sendJson } from "../server/http-json.js";
 import { PostgresLearningStore } from "../server/postgres-store.js";
+import { BlobSpeakingAudioStore } from "../server/services/speaking-audio-store.js";
+import { cleanupCloudSpeakingTemp } from "../server/services/speaking-temp-cleanup.js";
 import { PluginRegistry } from "../server/plugins/registry.js";
 import type { Activity } from "../src/shared/domain.js";
 
@@ -38,6 +40,15 @@ export default async function handler(request: IncomingMessage, response: Server
       throw error;
     });
     await schemaReady;
+    if (path === "/api/maintenance/speaking-temp" && (request.method === "GET" || request.method === "POST")) {
+      const secret = process.env.CRON_SECRET;
+      if (!secret || request.headers.authorization !== `Bearer ${secret}`) {
+        sendJson(response, 401, { error: "Unauthorized" });
+        return;
+      }
+      sendJson(response, 200, await cleanupCloudSpeakingTemp(client));
+      return;
+    }
     const accounts = new AccountsStore(async (sql, values) => (await client.query(sql, values)).rows);
     const account = await authenticate(request, response, path, accounts, true);
     if (!account) return;
@@ -51,6 +62,7 @@ export default async function handler(request: IncomingMessage, response: Server
       production: true, store: new PostgresLearningStore(client, account.id), registry,
       activities: cachedCatalog.activities, cloudCatalog: true, waitUntil, deferStartupPlanning: true,
       user: { account, accounts },
+      speakingAudio: new BlobSpeakingAudioStore({ token: process.env.BLOB_READ_WRITE_TOKEN }),
       mediaReader: async (pathname, range) => {
         const token = process.env.BLOB_READ_WRITE_TOKEN;
         if (!token) throw new HttpError("音频服务尚未完成配置。", 503);

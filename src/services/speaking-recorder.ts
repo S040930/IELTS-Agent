@@ -99,9 +99,11 @@ export class SpeakingTurnRecorder implements SpeakingTurnRecorderLike {
       this.node?.port.postMessage({ type: "stop", turnId });
       // If the worklet has already stopped (for example after an error), finish now.
       // Otherwise its "stopped" acknowledgement asks the worker to encode first.
+      // Give the main thread a full second to deliver the final chunk before
+      // falling back to finishing without it.
       setTimeout(() => {
         if (this.pending.has(turnId) && !this.discarded.has(turnId)) this.finishOnce(turnId);
-      }, 250);
+      }, 1_000);
     } else {
       this.finishOnce(turnId);
     }

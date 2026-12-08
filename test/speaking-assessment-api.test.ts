@@ -164,6 +164,7 @@ test("full-recording assessment streams content only and records regional audio 
   assert.equal(body!.stream, true);
   assert.deepEqual(body!.stream_options, { include_usage: true });
   assert.deepEqual(body!.modalities, ["text"]);
+  assert.deepEqual(body!.response_format, { type: "json_object" });
   assert.equal(body!.reasoning_effort, "medium");
   const content = body!.messages[0].content as Array<Record<string, any>>;
   assert.equal(content.filter(block => block.type === "input_audio").length, 3);

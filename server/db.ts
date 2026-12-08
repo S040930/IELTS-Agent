@@ -1,5 +1,5 @@
 import { MEMORY_LIMIT, speakingMemory, type LearningMemory } from "../src/shared/memory.js";
-import type { SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
+import type { MockAssessmentResult, SpeakingSessionRecord, SpeakingSessionSummary } from "../src/shared/speaking.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,6 +24,15 @@ import { coachMessageId } from "../src/shared/coach.js";
 import { parseStoredJson as parse } from "./store-json.js";
 import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
 import { rebuildReviewScheduleEntries, type ReviewAttemptRow } from "./services/review-rebuild.js";
+import type { MeasuredUsage } from "./services/model-usage.js";
+import {
+  SPEAKING_MOCK_LIMITS,
+  type ClaimSpeakingMockResult,
+  type ReserveSpeakingMockResult,
+  type SpeakingMockBatchEntry,
+  type SpeakingMockExamRecord,
+  type SpeakingMockExamStatus,
+} from "./speaking-mock-types.js";
 
 const utcNow = () => new Date().toISOString();
 
@@ -126,6 +135,193 @@ export class LearningStore {
     return Number(result.changes) === 1;
   }
 
+  private speakingMockExamRow(row: Record<string, unknown>): SpeakingMockExamRecord {
+    const batches = parse<SpeakingMockBatchEntry[]>(row.batches_json, []);
+    const result = parse<MockAssessmentResult | null>(row.result_json, null);
+    const usage = parse<MeasuredUsage | null>(row.usage_json, null);
+    return {
+      userId: String(row.user_id), examId: String(row.exam_id),
+      status: String(row.status) as SpeakingMockExamStatus,
+      batches: Array.isArray(batches) ? batches : [],
+      clipCount: Number(row.clip_count ?? 0), totalBytes: Number(row.total_bytes ?? 0),
+      ...(row.manifest_hash ? { manifestHash: String(row.manifest_hash) } : {}),
+      ...(result ? { result } : {}),
+      ...(row.model ? { model: String(row.model) } : {}),
+      ...(usage ? { usage } : {}),
+      ...(row.error ? { error: String(row.error) } : {}),
+      createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+      ...(row.claimed_at ? { claimedAt: String(row.claimed_at) } : {}),
+    };
+  }
+
+  speakingMockExam(examId: string): SpeakingMockExamRecord | undefined {
+    const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
+      .get(this.learnerId, examId) as Record<string, unknown> | undefined;
+    return row ? this.speakingMockExamRow(row) : undefined;
+  }
+
+  reserveSpeakingMockBatch(examId: string, batch: {
+    index: number; bytes: number; sampleIds: string[];
+  }, now: string, limits: { maxExamBytes: number; maxUserBytes: number; maxGlobalBytes: number }): ReserveSpeakingMockResult {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
+        .get(this.learnerId, examId) as Record<string, unknown> | undefined;
+      const existing = row ? this.speakingMockExamRow(row) : undefined;
+      if (existing?.status === "abandoned") { this.database.exec("ROLLBACK"); return { status: "expired" }; }
+      if (existing && (existing.status === "completed" || existing.status === "assessing")) {
+        this.database.exec("ROLLBACK");
+        return { status: "busy" };
+      }
+      const batches = (existing?.batches ?? []).filter(item => item.index !== batch.index);
+      batches.push({ index: batch.index, bytes: batch.bytes, sampleIds: [...batch.sampleIds], stored: false });
+      batches.sort((left, right) => left.index - right.index);
+      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
+      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      if (batches.length > SPEAKING_MOCK_LIMITS.maxBatches || clipCount > SPEAKING_MOCK_LIMITS.maxClips ||
+          totalBytes > limits.maxExamBytes) {
+        this.database.exec("ROLLBACK");
+        return { status: "over_limit", scope: "exam" };
+      }
+      const active = "('uploading','assessing','failed','abandoned')";
+      const userRow = this.database.prepare(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
+        WHERE user_id=? AND status IN ${active}`).get(this.learnerId) as { bytes: number };
+      const globalRow = this.database.prepare(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
+        WHERE status IN ${active}`).get() as { bytes: number };
+      const userBytes = Number(userRow.bytes) - (existing?.totalBytes ?? 0) + totalBytes;
+      const globalBytes = Number(globalRow.bytes) - (existing?.totalBytes ?? 0) + totalBytes;
+      if (userBytes > limits.maxUserBytes) { this.database.exec("ROLLBACK"); return { status: "over_limit", scope: "user" }; }
+      if (globalBytes > limits.maxGlobalBytes) { this.database.exec("ROLLBACK"); return { status: "over_limit", scope: "global" }; }
+      if (existing) {
+        this.database.prepare(`UPDATE speaking_mock_exams SET status='uploading', batches_json=?, clip_count=?,
+          total_bytes=?, updated_at=?, claimed_at=NULL, error=NULL WHERE user_id=? AND exam_id=?`)
+          .run(JSON.stringify(batches), clipCount, totalBytes, now, this.learnerId, examId);
+      } else {
+        this.database.prepare(`INSERT INTO speaking_mock_exams
+          (user_id, exam_id, status, batches_json, clip_count, total_bytes, created_at, updated_at)
+          VALUES (?, ?, 'uploading', ?, ?, ?, ?, ?)`)
+          .run(this.learnerId, examId, JSON.stringify(batches), clipCount, totalBytes, now, now);
+      }
+      const saved = this.speakingMockExam(examId)!;
+      this.database.exec("COMMIT");
+      return { status: "ok", exam: saved };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  markSpeakingMockBatchStored(examId: string, index: number, now: string): void {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
+        .get(this.learnerId, examId) as Record<string, unknown> | undefined;
+      if (!row) { this.database.exec("ROLLBACK"); return; }
+      const record = this.speakingMockExamRow(row);
+      let changed = false;
+      const batches = record.batches.map(item => {
+        if (item.index !== index || item.stored) return item;
+        changed = true;
+        return { ...item, stored: true };
+      });
+      if (!changed) { this.database.exec("ROLLBACK"); return; }
+      this.database.prepare("UPDATE speaking_mock_exams SET batches_json=?, updated_at=? WHERE user_id=? AND exam_id=?")
+        .run(JSON.stringify(batches), now, this.learnerId, examId);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  removeSpeakingMockBatch(examId: string, index: number, now: string): void {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
+        .get(this.learnerId, examId) as Record<string, unknown> | undefined;
+      if (!row) { this.database.exec("ROLLBACK"); return; }
+      const record = this.speakingMockExamRow(row);
+      const batches = record.batches.filter(item => item.index !== index);
+      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
+      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      this.database.prepare(`UPDATE speaking_mock_exams SET batches_json=?, clip_count=?, total_bytes=?, updated_at=?
+        WHERE user_id=? AND exam_id=?`).run(JSON.stringify(batches), clipCount, totalBytes, now, this.learnerId, examId);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  claimSpeakingMockAssessment(examId: string, manifestHash: string, now: string, staleBefore: string): ClaimSpeakingMockResult {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
+        .get(this.learnerId, examId) as Record<string, unknown> | undefined;
+      if (!row) { this.database.exec("ROLLBACK"); return { status: "expired" }; }
+      const record = this.speakingMockExamRow(row);
+      if (record.status === "abandoned") { this.database.exec("ROLLBACK"); return { status: "expired" }; }
+      if (record.manifestHash && record.manifestHash !== manifestHash) {
+        this.database.exec("ROLLBACK");
+        return { status: "conflict" };
+      }
+      if (record.status === "completed") {
+        this.database.exec("ROLLBACK");
+        return { status: "completed", exam: record };
+      }
+      if (record.status === "assessing" && record.claimedAt && record.claimedAt >= staleBefore) {
+        this.database.exec("ROLLBACK");
+        return { status: "busy" };
+      }
+      this.database.prepare(`UPDATE speaking_mock_exams SET status='assessing', claimed_at=?, updated_at=?,
+        manifest_hash=COALESCE(manifest_hash, ?), error=NULL WHERE user_id=? AND exam_id=?`)
+        .run(now, now, manifestHash, this.learnerId, examId);
+      this.database.exec("COMMIT");
+      return { status: "claimed" };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  completeSpeakingMockAssessment(examId: string, result: MockAssessmentResult, model: string,
+    usage: MeasuredUsage, now: string): void {
+    this.database.prepare(`UPDATE speaking_mock_exams SET status='completed', result_json=?, model=?, usage_json=?,
+      updated_at=?, error=NULL WHERE user_id=? AND exam_id=?`)
+      .run(JSON.stringify(result), model, JSON.stringify(usage), now, this.learnerId, examId);
+  }
+
+  failSpeakingMockAssessment(examId: string, error: string, now: string): void {
+    this.database.prepare(`UPDATE speaking_mock_exams SET status='failed', error=?, updated_at=?, claimed_at=NULL
+      WHERE user_id=? AND exam_id=?`).run(error.slice(0, 1000), now, this.learnerId, examId);
+  }
+
+  abandonSpeakingMockExam(examId: string, now: string): void {
+    this.database.prepare(`UPDATE speaking_mock_exams SET status='abandoned', updated_at=?, claimed_at=NULL
+      WHERE user_id=? AND exam_id=?`).run(now, this.learnerId, examId);
+  }
+
+  deleteSpeakingMockExam(examId: string): void {
+    this.database.prepare("DELETE FROM speaking_mock_exams WHERE user_id=? AND exam_id=?").run(this.learnerId, examId);
+  }
+
+  speakingMockActiveBytesGlobal(): number {
+    const row = this.database.prepare(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
+      WHERE status IN ('uploading','assessing','failed','abandoned')`).get() as { bytes: number };
+    return Number(row.bytes);
+  }
+
+  expiredSpeakingMockExams(cutoff: string, statuses: readonly SpeakingMockExamStatus[], limit: number): Array<{
+    userId: string; examId: string; status: SpeakingMockExamStatus;
+  }> {
+    if (!statuses.length) return [];
+    const placeholders = statuses.map(() => "?").join(",");
+    const rows = this.database.prepare(`SELECT user_id, exam_id, status FROM speaking_mock_exams
+      WHERE status IN (${placeholders}) AND updated_at < ? ORDER BY updated_at LIMIT ?`)
+      .all(...statuses, cutoff, limit) as Array<{ user_id: string; exam_id: string; status: SpeakingMockExamStatus }>;
+    return rows.map(row => ({ userId: row.user_id, examId: row.exam_id, status: row.status }));
+  }
+
   constructor(databasePath: string, private readonly learnerId = "local-learner") {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.database = new DatabaseSync(databasePath);
@@ -161,6 +357,15 @@ export class LearningStore {
         id TEXT PRIMARY KEY, part INTEGER NOT NULL, topic TEXT NOT NULL, ended_at TEXT NOT NULL, record_json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS speaking_recent ON speaking_sessions(ended_at);
+      CREATE TABLE IF NOT EXISTS speaking_mock_exams (
+        user_id TEXT NOT NULL, exam_id TEXT NOT NULL, status TEXT NOT NULL,
+        batches_json TEXT NOT NULL DEFAULT '[]', clip_count INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0, manifest_hash TEXT, result_json TEXT,
+        usage_json TEXT, model TEXT, error TEXT, created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL, claimed_at TEXT, PRIMARY KEY (user_id, exam_id)
+      );
+      CREATE INDEX IF NOT EXISTS speaking_mock_exams_status_updated ON speaking_mock_exams(status, updated_at);
+      CREATE INDEX IF NOT EXISTS speaking_mock_exams_user_updated ON speaking_mock_exams(user_id, updated_at);
       CREATE TABLE IF NOT EXISTS causes (
         id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, question_id TEXT NOT NULL,
         skill_tag TEXT NOT NULL, cause TEXT NOT NULL, confirmed_at TEXT NOT NULL

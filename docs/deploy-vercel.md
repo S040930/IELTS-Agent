@@ -29,6 +29,8 @@
    | `IELTS_SPEAKING_CONNECTION` | `direct` 下发 60 秒临时 Key 供客户端交换 SDP；默认 `proxy` |
    | `IELTS_SPEAKING_ASSESSMENT_MODEL` | 考后整场原声终评模型，可选，默认 `qwen3.8-omni-flash` |
    | `IELTS_SPEAKING_REASONING_EFFORT` | 终评思考强度，可选，默认 `medium`；支持 `none`/`low`/`medium`/`high`/`xhigh` |
+   | `SPEAKING_TEMP_TTL_HOURS` | 口语临时录音保留小时数，可选，默认 24 |
+   | `CRON_SECRET` | Vercel Cron 调用 `/api/maintenance/speaking-temp` 的 Bearer 令牌，必须设置 |
 
    所有变量只由 Node Function 读取。两个模型的人民币费率规则见 [AI 用量与费用](../README.md#ai-用量与费用)。旧版美元费率变量无需配置。
 
@@ -55,6 +57,8 @@
 
 云端上传脚本从完整本机清单中过滤非高频及未标频听力练习，云端运行时也隐藏插件自带的示例听力题；本机网页与内容包仍保留全部内容。云端当前将上传 98 个高频/次高频听力音频，共约 822 MB；最大单文件约 13 MB，在 Hobby Blob 的 1 GB 存储额度内留有约 178 MB 空间。命令逐文件流式上传并计算 SHA-256，预计额外内存低于 512 MB、CPU 不超过一个核心；100 Mbps 上行的纯传输下限约 66 秒，实际通常需 2–5 分钟，较慢网络会更久。数据库迁移通常在数秒内完成。中途失败后重新运行会覆盖相同 Blob 路径并再次 upsert 清单。
 
+口语临时录音写入 `speaking-temp/` 前缀，每场通常 2–5 MB、2–4 个批次对象；终评成功或主动放弃即删除，异常遗留默认 24 小时。以剩余约 178 MB 计算，可容纳数十场同时存在的临时录音；每账号活跃音频上限 12 MB、全局 120 MB，超限分别返回 429/503。每场约 2–4 次 Blob put/get 加一次 list/del，上线前在 Vercel 控制台核对 Hobby 的存储与操作额度。
+
 ## 运行行为与限制
 
 - 首次注册后，个人档案从默认目标开始。用户完成设置后，AI 按台北自然日生成当天的任务。
@@ -64,7 +68,10 @@
 - Node Function 对每次请求创建 Neon 客户端；AI 计划任务使用 Vercel `waitUntil`，前端轮询持久化的提案状态。
 - Vercel 实例不支持运行时热插拔。插件在 `plugins/` 中随 Function 打包；增加插件后重新部署。
 - `/api/*`、`/media/*`、`/plugin-assets/*` 的重写均直接指向 `/api/[...path]`；不要依赖重写后的 `/api/...` 再次匹配重写规则。`functions.excludeFiles` 使用字符串格式。
-- 口语模考终评走 `POST /api/speaking/mock/assessment`，multipart 请求体上限 4 MB，服务端预算 120 秒，浏览器超时 140 秒；`vercel.json` 的 `maxDuration` 为 180 秒并依赖 Fluid Compute。超过上限会返回 413，页面保留转写并提供重试或仅保存转写。
+- 口语模考原声按 ≤3.5 MB 分批上传到 `POST /api/speaking/mock/uploads`，每个请求上限 3.75 MiB；全部批次完成后以 JSON 调用 `POST /api/speaking/mock/assessment`。服务端预算 120 秒，浏览器 140 秒；`vercel.json` 的 `maxDuration` 为 180 秒并依赖 Fluid Compute。旧版 multipart 整包提交继续支持，上限仍为 4 MiB。
+- 临时对象路径为 `speaking-temp/<accountId>/<examId>/batch-<index>.bin`，批次头记录每轮 MP3 偏移；`speaking_mock_exams` 表记录批次、终评租约（240 秒）与结果缓存。评分成功、主动放弃或上传阶段离开即尽力删除；异常遗留由清理任务删除。
+- `vercel.json` 的 `crons` 每天 19:00 UTC（台北 03:00）调用 `/api/maintenance/speaking-temp`。设置 `CRON_SECRET` 后 Vercel 自动带 `Authorization: Bearer`；未设置或令牌不符时该路由返回 401。Hobby 的 Cron 每天最多一次，实际触发时间可能偏移；本机可用 `npm run speaking:cleanup`。
+- `npm run cloud:migrate` 会以 schema version 4 创建 `speaking_mock_exams`，可重复运行；旧表与旧记录不变。
 - `/speaking-recorder-worklet.js` 由 Vite 构建为同源静态脚本，满足 `script-src 'self'`；`@breezystack/lamejs` 的 LGPL 声明随 `/licenses/lamejs-LGPL.txt` 分发。
 - 删除或重建 Neon/Blob 会影响云端档案或内容。把环境变量配置到 Preview 时会与 Production 使用相同资源，若需隔离请分别配置独立数据库和 Blob Store。
 
@@ -84,8 +91,14 @@ Vercel Function 出口无法连接百炼北京实时 NLB。2026-12-05 的生产�
 
 ## 部署验收
 
-完整交卷测试使用临时 Neon 数据库，只复制题库，不复制学习档案。可用 `deploy --prod --skip-domain` 创建不绑定正式域名的暂存生产部署，单独覆盖 `DATABASE_URL`、测试登录配置并关闭测试用 AI 请求；Blob 保持生产环境原有配置，仅进行音频读取。不要把生产 Blob 读写令牌复制到预览环境。媒体代理显式使用已配置的 Blob 令牌，避免 SDK 自动选择其他凭据。
+完整交卷测试使用临时 Neon 数据库，只复制题库，不复制学习档案。可用 `deploy --prod --skip-domain` 创建不绑定正式域名的暂存生产部署，单独覆盖 `DATABASE_URL`、测试登录配置并关闭测试用 AI 请求。只验证音频读取时可保持生产 Blob 原配置；验证分批上传与终评时必须使用独立的 Preview Blob Store 和可写令牌，不要把生产 Blob 读写令牌复制到预览环境。媒体代理显式使用已配置的 Blob 令牌，避免 SDK 自动选择其他凭据。
 
-验证组卷、快照、草稿、判分、复习、真实音频 Range 与浏览器考试流程后，再以正常生产配置部署并绑定正式域名。在正式域名检查登录、题库、插件和媒体，并比较原草稿；用两个验收账号分别检查草稿、结果、口语复盘和模型用量。验收结束移除临时部署，再删除该临时数据库。
+验证组卷、快照、草稿、判分、复习、真实音频 Range、分批上传、终评与清理后，再以正常生产配置部署并绑定正式域名。部署后设置 `CRON_SECRET`，手动请求一次维护路由核对删除计数：
+
+```sh
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://你的域名/api/maintenance/speaking-temp
+```
+
+在正式域名检查登录、题库、插件和媒体，并比较原草稿；用两个验收账号分别检查草稿、结果、口语复盘和模型用量。验收结束移除临时部署，再删除该临时数据库。
 
 AI 验收需要一次真实导师请求；`aiConfigured: true` 仅表示三个配置项存在，不能证明模型仍可用。模型停用时先核对同一服务当前模型列表，在取得模型切换授权后更新 `IELTS_AI_MODEL` 并重新部署；不自动回退到其他模型或付费型号。

@@ -6,10 +6,28 @@
 
 1. **考中只保留一条实时 WebRTC 会话。** AI 考官连续主持 Part 1、2、3，不再在会话末尾向实时模型追加整场评分请求。实时模型按最多 100 轮、累计 600 秒保留音频，长考时早期音频会被淘汰，因此它只负责对话、转写和计时。 [百炼模型上下文](https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash-realtime)
 2. **按正式作答轮次录音。** 考生点开考时只调用一次 `getUserMedia`，同一 `MediaStream` 同时送入 WebRTC 和 `AudioWorklet`。身份核验、Part 2 一分钟准备期和考官播音期间不采集。每次正式开麦新建一条 `RecordedTurn`；收麦后 `AudioWorklet` 停止该轮，主线程把 128 帧音频块转发给同源模块 Worker。
-3. **在 Worker 内完成重采样与编码。** Worker 把设备采样率线性重采样到 24 kHz 单声道，仅在首尾保留 0.4 秒余量裁掉静音（保留回答内部停顿），用 `@breezystack/lamejs` 编码为 24 kHz、32 kbps MP3。编码完成后立即释放该轮 PCM；全静音或短于 0.35 秒的轮次不进入终评。纯澄清轮保留在转写中，但不计入终评材料。
-4. **考后一次提交整场原声。** 考官结束语播完、麦克风关闭并等待末段转写最多 4 秒后，页面把各 Part 的转写清单与 MP3 以 multipart 提交到 `POST /api/speaking/mock/assessment`，请求体上限 4 MB。服务端流式读取并硬性拒绝超限请求，用 Node 22 原生 `Request.formData()` 解析，不新增服务端解析依赖。
-5. **非实时 Omni 整场回听。** 服务端调用同一百炼业务空间的 `/compatible-mode/v1/chat/completions`，默认模型 `qwen3.8-omni-flash`，`stream: true`、`stream_options.include_usage`、`modalities: ["text"]`、`reasoning_effort: "medium"`。提示词按 `sampleId` 交错插入文本标记与 `input_audio`（`data:audio/mp3;base64,...`），模型一次返回四项评分、总评建议、范例改写和 Part 1/2/3 分段点评。服务端只拼接 `delta.content`，忽略 `delta.reasoning_content`；单次预算 120 秒，浏览器提交超时 140 秒。
-6. **重试与存储解耦。** 终评失败时页面暂留压缩音频，提供「重试终评」与「保存转写并结束」两个独立操作。终评成功后自动写入历史；历史保存失败只重送 JSON，不重发音频。`maxDuration` 为 180 秒，依赖已开启的 Fluid Compute。
+3. **在 Worker 内完成重采样与编码。** Worker 将设备音频线性重采样为 22.05 kHz 单声道，用约 10 毫秒的窗口检测静音。裁剪首尾静音时以 90 分位能量作参考而不是单个峰值，避免一次碰麦或点击把整段回答截成爆音；首尾各保留 0.4 秒余量，回答内部的停顿也保留。使用 `@breezystack/lamejs` 编码为 32 kbps MP3，编码完成后立即释放该轮 PCM。全静音或短于 0.35 秒的轮次不进入终评。纯澄清轮保留在转写中，但不计入终评材料。
+4. **考后分批上传整场原声。** 考官结束语播完、麦克风关闭并等待末段转写最多 4 秒后，页面按 Part/作答顺序把 MP3 装成每批不超过 3.5 MB 的批次（最多 4 批），逐批 multipart 上传到 `POST /api/speaking/mock/uploads`；每个请求仍低于 4 MiB。服务端校验场次 UUID、批次编号、片段编号、MP3 头和大小后，把每批写成一个私有临时对象 `speaking-temp/<accountId>/<examId>/batch-<index>.bin`；对象头记录每轮 MP3 的偏移和长度。`speaking_mock_exams` 一行/场记录状态、批次清单与总字节。成功批次保留在页面内存中，网络失败只重传未成功批次；重复上传同一批幂等覆盖。
+5. **清单终评一次完成。** 全部批次上传后，页面以 JSON 调用 `POST /api/speaking/mock/assessment`，只提交 `examId` 与转写清单。服务端核对 `audio:true` 的 `sampleId` 集合与已存批次完全一致，读取 1–3 个批次对象并按偏移切回每轮 MP3，再调用同一百炼业务空间的 `/compatible-mode/v1/chat/completions`，默认模型 `qwen3.8-omni-flash`，`stream: true`、`stream_options.include_usage`、`modalities: ["text"]`、`reasoning_effort: "medium"`。提示词按 `sampleId` 交错插入文本标记与 `input_audio`（`data:audio/mp3;base64,...`），模型一次返回四项评分、总评建议、范例改写和 Part 1/2/3 分段点评。服务端只拼接 `delta.content`，忽略 `delta.reasoning_content`；单次预算 120 秒，浏览器提交超时 140 秒。旧版 multipart 整包提交接口继续保留，兼容旧页面。
+6. **并发、缓存与生命周期。** 服务端用 `speaking_mock_exams` 的 `assessing` 租约限制同一考试并发终评；租约 240 秒未更新（大于 180 秒函数上限）才允许接管。成功后结果与用量写入该行，同 `examId` 且清单相同的重试直接返回缓存，不再调用模型或重复记账；随后删除本场临时对象。失败时保留音频供「重试终评」，选择「保存转写并结束」或上传阶段离开页面时尽力删除。异常遗留由 `vercel.json` 的每日 Cron 调用 `/api/maintenance/speaking-temp` 清理（`CRON_SECRET` 保护），默认保留 24 小时，实际执行时间受平台调度影响。每账号 12 MB、全局 120 MB 的临时音频配额防止打满 Blob。`maxDuration` 为 180 秒，依赖已开启的 Fluid Compute。
+
+### 临时录音生命周期与配额
+
+- **存储**：云端为私有 Blob，本机为 `.data/speaking-temp/<accountId>/<examId>/`。均不生成公开 URL，不写入历史记录。
+- **大小**：单批音频 ≤3.5 MB，单场 ≤5.5 MB（20 分钟、32 kbps 上限约 4.8 MB），最多 40 轮、4 批。
+- **保留**：终评成功、主动放弃、上传阶段离开页面时删除；异常遗留默认 24 小时，`SPEAKING_TEMP_TTL_HOURS` 可调。完成结果缓存保留 7 天；超过 48 小时的无主对象由清理任务兜底删除。
+- **配额**：每账号活跃临时音频 ≤12 MB（超限 429），全局 ≤120 MB（超限 503）；上传限流 20 批/15 分钟，终评限流 6 次/15 分钟。
+- **并发**：同一 `(账号, examId)` 同时只有一个终评；重复上传同批覆盖对象并保持幂等。
+
+### 单项练习的录音边界
+
+单项练习与模考共用同一套 Worklet/Worker，但对话由实时模型自由进行，因此额外做了以下保护：
+
+- 开始前先做一次麦克风检测（连续 4 帧有声）；检测不到声音时不进入通话。练习和模考的开始区都可以选择输入设备，授权后显示设备名；切换设备或插拔设备会清除已通过的检测结果，开始时重新检测。
+- 考官响应开始时关闭考生麦克风，等远端音频静音约 200 ms 后再恢复；门控期间迟到的 VAD 项不会进入录音或转写。
+- Worklet 在没有活动轮次时持续保留最近 0.8 秒音频；VAD `speech_started` 到达后把这 0.8 秒补到该轮开头，避免首词被网络延迟切掉。
+- 练习结束先禁用麦克风轨道而不是立即 `stop()`，Part 1/3 分别等待 5/6 秒让服务端 VAD 提交末段并返回转写，然后关闭连接。
+- 复盘请求失败时保留原声与转写，页面提供「重试复盘」或「只保存转写」；两种操作都失败前不会静默丢弃本次内容。
 
 ### 终评证据校验
 
@@ -27,11 +45,23 @@
 
 - **评分失败**：原实时会话在结束前中断、终评请求超时、限流或返回内容无法解析。记录保存 `reviewFailure`（`no_answers`、`timeout`、`disconnected`、`invalid`、`unavailable`、`payload_too_large`），已有转写照常保留。
 - **原声不可用**：浏览器不支持 `AudioWorklet`/Worker、录音初始化失败，或全部作答轮次都被判定为静音。考试本身不中断，结束后只保存转写，不发起计费终评。
+- **上传失败**：网络、限流或临时存储失败时页面显示已上传批次数，提供「继续上传」与「保存转写并结束」，只重传未成功批次。上传失败只是页面状态，不新增持久化枚举；保存转写时仍记 `unavailable`。服务端返回 `422 upload_incomplete` 时清空批次记录并重新上传；`410 upload_expired` 或 `429 upload_quota` 时提示只能保存转写。
 - **证据不足**：终评正常返回，但某一项缺少可核实的音频或转写证据。该分项为 `null` 并说明原因，总分显示「证据不足」，不按缺失证据扣分。
-- **终评失败后待处理**：页面保留结果页和内存中的 MP3，提供「重试终评」或「保存转写并结束」。离开页面前会确认是否释放这些音频。
+- **终评失败后待处理**：已上传的临时音频保留在服务端；页面提供「重试终评」（不再重传音频）或「保存转写并结束」（删除临时音频）。终评进行中离开页面只中止前端请求，服务端完成或由清理任务兜底。
 - **保存失败**：终评结果已生成，但写入历史失败。页面保留结果并提供「重试保存」，只重送 JSON。
 
-`reviewFailure`、`partReviews`、`missingAudioParts` 都是可选字段。本轮不保存原始音频，也不提供事后重评、录音上传或数据库迁移。
+`reviewFailure`、`partReviews`、`missingAudioParts` 都是可选字段，本轮不新增枚举值。原始音频只作为终评的临时输入，不进入历史记录、不提供事后重评；结果缓存只用于当前考试的重试，不替代历史记录。
+
+### 真实体积压测（2026-12-07）
+
+本机用 `tools/benchmark-omni-assessment.ts` 合成 68 个片段、1204.3 秒、4.62 MB MP3（24 kHz/32 kbps）的整场请求，base64 后约 6.17 MB，模型 `qwen3.8-omni-flash`、`reasoning_effort=medium`：
+
+- HTTP 200，四项评分均有效；TTFT 6.7 秒，首个 `content` 65.4 秒，总耗时 82.4 秒。
+- usage：`prompt_tokens` 16,705（audio 8,305、text 8,400），`completion_tokens` 5,476（reasoning 4,301、text 1,175）；按项目 `omniAssessmentUsage` 的北京费率折算约 ¥0.087/场。
+- 实际模考上限 40 片段/20 分钟，请求不会大于该压测；22.05 kHz/32 kbps 的字节数由码率决定，与 24 kHz 版本基本相同。
+- 结论：兼容模式接受约 6.2 MB base64 的整场请求，82 秒总耗时低于 120 秒服务端预算和 140 秒浏览器超时。云端仍需用新加坡业务空间复测，Vercel 无法直连北京。
+
+自动化链路测试 `test/speaking-upload-full-size.test.ts` 用 40 段、1195.7 秒、4.78 MB 的合成 MP3 走完整流程：装成 2 批经真实 HTTP 路由写入本机文件存储，终评时按批次偏移切回每轮原声并只调用一次模型，成功后删除临时文件；同时校验每批请求低于 3.75 MiB、模型 base64 载荷超过 6 MB、缓存重试不再调用模型或重复切片。
 
 ## 官方样本盲测
 
@@ -67,10 +97,13 @@
 运行 `npm test` 与 `npm run build`。在预览环境使用获授权的测试音频，确认现有 CSP（`default-src 'self'; script-src 'self'`）下同源 `/speaking-recorder-worklet.js` 和 MP3 Worker 没有报错，并记录各 Part 的提交数、MP3 字节数、可取得的音频时长和通过校验的证据来源，再人工对照实际听感。
 
 - **CSP 与兼容性**：在 Chrome 与 Safari（含扬声器与蓝牙耳机）完整跑通模考，确认开麦首词与到时末句无丢失，Worklet/Worker 在严格 CSP 下正常加载。
-- **终评与长考压力测试**：使用 [benchmark-omni-assessment.ts](../tools/benchmark-omni-assessment.ts) 及授权测试音频执行至少 1 场超过 600 秒原声的输入压测，人工核对早、中、晚停顿、重音和语调辨认准确度。
-- **正常长考**：至少跑 3 场正常长考，核对请求体 ≤ 4 MB、服务端耗时与用量记账、分 Part 点评只引用本 Part 的 `sampleId`。
-- **异常路径**：断网、超限、429 时分别验证「重试终评」与「仅保存转写」两条路径；核对评分失败、证据不足、原声不可用和保存失败四种提示；回看一条没有新增字段的旧记录。
-- **计费**：核对 `POST /api/speaking/mock/assessment` 的 `prompt_tokens_details.audio_tokens`、`cached_tokens` 与 `completion_tokens`，确认按对应地域费率归入语音用量；重试同一 `requestId` 不重复记账。
+- **分批上传**：至少跑 1 场超过 10 分钟、产生 2 个批次的模考，确认页面显示批次进度、服务端 `speaking_mock_exams` 状态正确、临时目录/对象在终评成功后清空；核对每批音频 ≤3.5 MB、每个请求 ≤4 MiB。
+- **终评与长考压力测试**：使用 [benchmark-omni-assessment.ts](../tools/benchmark-omni-assessment.ts) 及授权测试音频执行至少 1 场超过 600 秒原声的输入压测，确认兼容模式接受约 6.4 MB base64 的整场请求，人工核对早、中、晚停顿、重音和语调辨认准确度。
+- **正常长考**：至少跑 3 场正常长考，核对服务端耗时与用量记账、分 Part 点评只引用本 Part 的 `sampleId`。
+- **异常路径**：断网/限速令第二批失败，确认只重传第二批且「继续上传」可用；终评失败后确认只重试终评、不重传音频；核对 `409 assessment_busy`、`422 upload_incomplete`、`410 upload_expired`、`429 upload_quota` 的提示；选择「保存转写并结束」后确认临时对象已删除。
+- **清理**：设置 `CRON_SECRET` 后手动请求 `/api/maintenance/speaking-temp`，核对过期场次、无主对象和完成缓存行的删除计数；本机运行 `npm run speaking:cleanup`。
+- **计费**：核对 `POST /api/speaking/mock/assessment` 的 `prompt_tokens_details.audio_tokens`、`cached_tokens` 与 `completion_tokens`，确认按对应地域费率归入语音用量；重试同一 `examId` 命中结果缓存时不重复记账。
+- **兼容性**：用旧版 multipart 整包请求回归一次终评；回看一条没有新增字段的旧记录；确认新表迁移可重复执行。
 
 官方样本对照与真实预览均通过后按 [Vercel 发布流程](deploy-vercel.md) 操作。
 

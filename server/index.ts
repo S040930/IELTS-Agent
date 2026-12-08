@@ -5,9 +5,11 @@ import { handleAccountAvatar } from "./account-avatar.js";
 import type { AccountsStore } from "./accounts-store.js";
 import { voiceUsage } from "./services/model-usage.js";
 import { readJson, sendJson } from "./http-json.js";
-import { parseSpeakingRecord } from "../src/shared/speaking.js";
+import { parseMockAssessmentManifest, parseSpeakingRecord } from "../src/shared/speaking.js";
 import { createSpeakingToken, directSpeakingEnabled, exchangeSpeakingOffer, speakingConfigurationError, speakingEndpoint, speakingModel, speakingRegion, speakingVoice } from "./services/speaking.js";
 import { assessSpeakingMock, assessSpeakingPractice } from "./services/speaking-assessment.js";
+import { FileSpeakingAudioStore, type SpeakingAudioStore } from "./services/speaking-audio-store.js";
+import { assessSpeakingMockFromUploads, deleteSpeakingMockUploads, receiveSpeakingUpload } from "./services/speaking-uploads.js";
 import { speakingBank } from "./content/speaking-bank.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -43,6 +45,7 @@ export interface ServerOptions {
   localAccounts?: AccountsStore;
   user?: { account: Account; accounts: AccountsStore };
   releaseRegistry?: boolean;
+  speakingAudio?: SpeakingAudioStore;
 }
 
 const contentTypes: Record<string, string> = {
@@ -118,6 +121,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
   const dataDirectory = resolve(options.dataDirectory ?? process.env.IELTS_DATA_DIR ?? join(projectRoot, ".data"));
   const mediaDirectory = join(dataDirectory, "media");
   if (!options.store) mkdirSync(mediaDirectory, { recursive: true });
+  const speakingAudio = options.speakingAudio ?? new FileSpeakingAudioStore(dataDirectory);
   const store = options.store ?? new LearningStore(options.localAccounts ? ":memory:" : join(dataDirectory, "learning.sqlite"));
   const pluginRoot = resolve(options.pluginDirectory ?? join(projectRoot, "plugins"));
   const registry = options.registry ?? new PluginRegistry(pluginRoot);
@@ -426,17 +430,77 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         return memoryContext(memories);
       });
       if (user) {
-        await user.accounts.recordUsage(user.account.id, "review:" + assessment.requestId, "voice", assessment.model, assessment.usage);
+        try {
+          await user.accounts.recordUsage(user.account.id, "review:" + assessment.requestId, "voice", assessment.model, assessment.usage);
+        } catch (error) {
+          // The review has already been paid for; a usage-ledger failure must not
+          // hide the feedback from the learner.
+          console.error("[speaking:review] usage recording failed", error instanceof Error ? error.message : String(error));
+        }
       }
       sendJson(res, 200, { feedback: assessment.feedback });
       return;
     }
+    if (path === "/api/speaking/mock/uploads" && method === "POST") {
+      if (!user) throw new HttpError("请先登录再继续学习。", 401);
+      if (!await user.accounts.allowAuthRequest("speaking-upload:" + user.account.id, 20)) {
+        throw new HttpError("尝试次数较多，请稍后再试。", 429);
+      }
+      const upload = await receiveSpeakingUpload(req, {
+        userId: user.account.id, repository: store, audio: speakingAudio,
+      });
+      sendJson(res, 200, { ok: true, ...upload });
+      return;
+    }
     if (path === "/api/speaking/mock/assessment" && method === "POST") {
+      const header = req.headers["content-type"];
+      const contentType = (Array.isArray(header) ? header[0] : header) ?? "";
+      if (contentType.toLowerCase().startsWith("application/json")) {
+        if (!user) throw new HttpError("请先登录再继续学习。", 401);
+        const input = await readJson(req, 300_000);
+        const examId = requiredString(input, "examId", 64).toLowerCase();
+        if (!/^[a-f0-9-]{36}$/i.test(examId)) throw new HttpError("口语上传场次编号无效。", 400);
+        const manifest = parseMockAssessmentManifest(input.manifest);
+        if (!manifest) throw new HttpError("口语终评清单无效。", 400);
+        if (!await user.accounts.allowAuthRequest("speaking-assess:" + user.account.id, 6)) {
+          throw new HttpError("尝试次数较多，请稍后再试。", 429);
+        }
+        const assessment = await assessSpeakingMockFromUploads({
+          userId: user.account.id, examId, manifest, repository: store, audio: speakingAudio, locale,
+        });
+        try {
+          if (assessment.cached) {
+            if (assessment.model && assessment.usage) {
+              await user.accounts.recordUsage(user.account.id, "assessment:" + examId, "voice", assessment.model, assessment.usage);
+            }
+            sendJson(res, 200, assessment.result);
+          } else {
+            await user.accounts.recordUsage(
+              user.account.id, "assessment:" + examId, "voice",
+              assessment.assessment.model, assessment.assessment.usage,
+            );
+            sendJson(res, 200, assessment.assessment.result);
+          }
+        } catch (error) {
+          console.error("[speaking:assessment] usage recording failed", error instanceof Error ? error.message : String(error));
+          sendJson(res, 200, assessment.cached ? assessment.result : assessment.assessment.result);
+        }
+        return;
+      }
       const assessment = await assessSpeakingMock(req, locale);
       if (user) {
         await user.accounts.recordUsage(user.account.id, "assessment:" + assessment.requestId, "voice", assessment.model, assessment.usage);
       }
       sendJson(res, 200, assessment.result);
+      return;
+    }
+    const uploadDelete = path.match(/^\/api\/speaking\/mock\/uploads\/([a-f0-9-]{36})$/i);
+    if (uploadDelete && method === "DELETE") {
+      if (!user) throw new HttpError("请先登录再继续学习。", 401);
+      await deleteSpeakingMockUploads({
+        userId: user.account.id, examId: uploadDelete[1]!.toLowerCase(), repository: store, audio: speakingAudio,
+      });
+      sendJson(res, 200, { ok: true });
       return;
     }
     if (path === "/api/speaking/sessions" && method === "GET") {

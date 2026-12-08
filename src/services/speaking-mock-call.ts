@@ -3,6 +3,7 @@ import type {
   MockAssessmentManifest, MockAssessmentPart, MockAssessmentTurnManifest,
   SpeakingLine, SpeakingMockSections, SpeakingPart, SpeakingTopicTitle, SpeakingReviewFailure,
 } from "../shared/speaking.js";
+import { SpeakingAudio } from "./speaking-audio.js";
 import { SpeakingConnection, speakingMicrophone, speakingModelError, type ModelEvent } from "./speaking-connection.js";
 import { SpeakingTurnRecorder, type RecordedTurnAudio, type SpeakingTurnRecorderLike } from "./speaking-recorder.js";
 import type { SpeakingMockPaper } from "./speaking-topics.js";
@@ -29,6 +30,7 @@ interface MockEvents {
   stage: (stage: MockStage) => void;
   audio?: (stream: MediaStream) => void;
   finished: (bundle: SpeakingMockBundle | null, reason: string, failure?: SpeakingReviewFailure) => void;
+  warning?: (message: string) => void;
 }
 
 const minute = 60_000;
@@ -132,68 +134,24 @@ interface Part1Item {
   title?: SpeakingTopicTitle;
 }
 
-class SpeakingAudio {
-  private context?: AudioContext;
-  private analyser?: AnalyserNode;
-  private source?: MediaStreamAudioSourceNode;
-  private sink?: GainNode;
-  private samples = new Float32Array(1024);
-
-  async start(play: boolean) {
-    const context = new AudioContext();
-    this.context = context;
-    const analyser = context.createAnalyser();
-    analyser.fftSize = this.samples.length;
-    if (play) {
-      analyser.connect(context.destination);
-    } else if (typeof context.createGain === "function") {
-      // Keep the analyser pulled in browsers that skip unconnected audio graphs without duplicating audio output.
-      const sink = context.createGain();
-      sink.gain.value = 0;
-      analyser.connect(sink);
-      sink.connect(context.destination);
-      this.sink = sink;
-    }
-    this.analyser = analyser;
-    await context.resume();
-  }
-
-  attach(stream: MediaStream) {
-    if (!this.context || !this.analyser) return;
-    this.source?.disconnect();
-    this.source = this.context.createMediaStreamSource(stream);
-    this.source.connect(this.analyser);
-  }
-
-  hasVoice(): boolean {
-    if (this.context?.state !== "running" || !this.analyser || !this.source) return false;
-    this.analyser.getFloatTimeDomainData(this.samples);
-    const energy = this.samples.reduce((sum, sample) => sum + sample * sample, 0) / this.samples.length;
-    return energy > 0.000001;
-  }
-
-  close() {
-    this.source?.disconnect();
-    this.analyser?.disconnect?.();
-    this.sink?.disconnect();
-    if (this.context && this.context.state !== "closed") void this.context.close().catch(() => undefined);
-  }
-}
-
-export async function checkSpeakingMicrophone(signal: AbortSignal) {
+export async function checkSpeakingMicrophone(signal: AbortSignal, deviceId?: string) {
   const meter = new SpeakingAudio();
   let stream: MediaStream | undefined;
   let cancelled = false;
   try {
-    await Promise.all([meter.start(false), speakingMicrophone().then(value => {
+    await Promise.all([meter.start(false), speakingMicrophone(deviceId).then(value => {
       if (signal.aborted || cancelled) value.getTracks().forEach(track => track.stop());
       else stream = value;
     })]);
     if (signal.aborted || !stream) return;
     meter.attach(stream);
     const deadline = Date.now() + 8_000;
+    // Require a few consecutive frames so a click, notification or fan burst
+    // cannot make the check pass without a voice.
+    let voiced = 0;
     while (!signal.aborted && Date.now() < deadline) {
-      if (meter.hasVoice()) return;
+      voiced = meter.hasVoice() ? voiced + 1 : 0;
+      if (voiced >= 4) return;
       await new Promise(resolve => setTimeout(resolve, 80));
     }
     if (!signal.aborted) throw new Error(t("mock.speakingMicSilent"));
@@ -246,6 +204,7 @@ export class SpeakingMockCall {
   constructor(
     private paper: SpeakingMockPaper, private events: MockEvents,
     private createRecorder: MockRecorderFactory = defaultRecorder,
+    private microphoneId?: string,
   ) {
     const segments = paper[1].segments ?? [];
     this.part1Plan = segments.flatMap((segment, index) => segment.questions.map((question, order) => ({
@@ -265,7 +224,7 @@ export class SpeakingMockCall {
     }, 60);
     let stream: MediaStream | undefined;
     try {
-      stream = await speakingMicrophone();
+      stream = await speakingMicrophone(this.microphoneId);
       if (this.connection.closed || this.finishing) {
         stream.getTracks().forEach(track => track.stop());
         return;
@@ -273,9 +232,11 @@ export class SpeakingMockCall {
       await this.playback.start(false);
       try {
         this.recorder = await this.createRecorder(stream) ?? undefined;
+        if (!this.recorder) this.events.warning?.(t("speaking.error.recorderUnavailable"));
       } catch (error) {
         // Recording is an enhancement; the live interview must continue without it.
         console.warn("[speaking] turn recorder unavailable", error instanceof Error ? error.message : String(error));
+        this.events.warning?.(t("speaking.error.recorderUnavailable"));
       }
       if (this.connection.closed || this.finishing) {
         this.recorder?.dispose();

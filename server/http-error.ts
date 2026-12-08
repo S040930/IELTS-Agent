@@ -2,7 +2,7 @@ import { translateServerMessage, type ServerLocale } from "./i18n.js";
 import { StoreError } from "./store-error.js";
 
 export class HttpError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string, readonly status = 400, readonly code?: string) {
     super(message);
     this.name = "HttpError";
   }
@@ -10,7 +10,7 @@ export class HttpError extends Error {
 
 export interface ErrorResponse {
   status: number;
-  body: { error: string };
+  body: { error: string; code?: string };
 }
 
 function fallbackMessage(status: number): string {
@@ -27,7 +27,8 @@ export function errorResponse(error: unknown, locale: ServerLocale = "zh"): Erro
   if (error instanceof HttpError || error instanceof StoreError) {
     const message = translateServerMessage(error.message, locale)
       ?? (locale === "zh" ? error.message : fallbackMessage(error.status));
-    return { status: error.status, body: { error: message } };
+    const code = error instanceof HttpError ? error.code : undefined;
+    return { status: error.status, body: { error: message, ...(code ? { code } : {}) } };
   }
   return {
     status: 500,

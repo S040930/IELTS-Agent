@@ -4,12 +4,12 @@ import type { LearningMemory } from "../shared/memory.js";
 import { getLocale, t } from "../i18n/index.js";
 import { accountAvatarPath, type AuthSession, type UsageSummary } from "../shared/accounts.js";
 import type { CoachQuestion } from "../shared/coach.js";
-import { parseMockAssessmentResult, type MockAssessmentResult, type SpeakingFeedback, type SpeakingPart, type SpeakingSessionRecord, type SpeakingSessionSummary, type SpeakingTopicBank } from "../shared/speaking.js";
+import { parseMockAssessmentResult, type MockAssessmentManifest, type MockAssessmentResult, type SpeakingFeedback, type SpeakingPart, type SpeakingSessionRecord, type SpeakingSessionSummary, type SpeakingTopicBank } from "../shared/speaking.js";
 import { isBootstrapData, isProposalResponse } from "./response-validation.js";
 import type { ActivityMode, AnswerDraft, AttemptResult, BootstrapData, CoachMessage, PublicActivity, SectionAttemptSummary } from "../shared/domain.js";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly applied = false) {
+  constructor(message: string, readonly status: number, readonly applied = false, readonly code?: string) {
     super(message);
     this.name = "ApiError";
   }
@@ -39,6 +39,8 @@ const COACH_DEADLINE_MS = 90_000;
 // The server spends up to 120 秒 on the full-recording assessment; leave room for
 // upload and response transfer so a slow-but-successful review is not aborted.
 const SPEAKING_ASSESSMENT_DEADLINE_MS = 140_000;
+// Each batch is at most 3.5 MB; allow a slow phone connection to finish one upload.
+const SPEAKING_UPLOAD_DEADLINE_MS = 120_000;
 
 // AbortSignal.any needs Safari 17.4+; build the same "deadline or caller cancel" signal
 // with AbortController so older iOS WebViews keep working.
@@ -77,8 +79,10 @@ async function request<T>(path: string, init?: RequestInit, validate?: (body: un
     });
     if (!response.ok) {
       const error = body && typeof body === "object" && "error" in body ? (body as { error: unknown }).error : t("error.requestFailed");
+      const code = body && typeof body === "object" && "code" in body && typeof (body as { code: unknown }).code === "string"
+        ? (body as { code: string }).code : undefined;
       if (response.status === 401 && !path.startsWith("/api/auth/")) onUnauthorized?.();
-      throw new ApiError(typeof error === "string" ? error : t("error.requestFailed"), response.status, Boolean(body && typeof body === "object" && "applied" in body && body.applied === true));
+      throw new ApiError(typeof error === "string" ? error : t("error.requestFailed"), response.status, Boolean(body && typeof body === "object" && "applied" in body && body.applied === true), code);
     }
     if (validate && !validate(body)) throw new Error(t("error.invalidResponse"));
     return body as T;
@@ -105,6 +109,22 @@ export const api = {
   assessSpeakingMock: (formData: FormData, signal?: AbortSignal) =>
     request<MockAssessmentResult>("/api/speaking/mock/assessment", { method: "POST", body: formData, signal },
       body => parseMockAssessmentResult(body) !== null, SPEAKING_ASSESSMENT_DEADLINE_MS),
+  uploadSpeakingMockBatch: (formData: FormData, signal?: AbortSignal) =>
+    request<{ ok: true; stored: string[]; clipCount: number; totalBytes: number }>(
+      "/api/speaking/mock/uploads", { method: "POST", body: formData, signal },
+      body => {
+        if (!body || typeof body !== "object") return false;
+        const value = body as { ok?: unknown; stored?: unknown };
+        return value.ok === true && Array.isArray(value.stored);
+      },
+      SPEAKING_UPLOAD_DEADLINE_MS,
+    ),
+  assessSpeakingMockJson: (examId: string, manifest: MockAssessmentManifest, signal?: AbortSignal) =>
+    request<MockAssessmentResult>("/api/speaking/mock/assessment",
+      { method: "POST", body: JSON.stringify({ examId, manifest }), signal },
+      body => parseMockAssessmentResult(body) !== null, SPEAKING_ASSESSMENT_DEADLINE_MS),
+  deleteSpeakingMockUploads: (examId: string, keepalive = false) =>
+    request<{ ok: true }>("/api/speaking/mock/uploads/" + encodeURIComponent(examId), { method: "DELETE", keepalive }),
   speakingReview: (input: FormData | { part: SpeakingPart; topic: string; task: string; questions: string[]; answers: string[] }) =>
     request<{ feedback: SpeakingFeedback }>("/api/speaking/review", {
       method: "POST",
