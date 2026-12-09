@@ -12,7 +12,6 @@ export class SpeakingUploadError extends Error {
     message: string,
     readonly batchIndex: number,
     readonly completed: Set<number>,
-    readonly cause?: unknown,
   ) {
     super(message);
     this.name = "SpeakingUploadError";
@@ -96,7 +95,7 @@ export async function uploadSpeakingMockAudio(
         if (attempt >= retryDelays.length || !retryable(error)) {
           throw new SpeakingUploadError(
             error instanceof Error ? error.message : String(error),
-            batch.index, completed, error,
+            batch.index, completed,
           );
         }
         await sleep(retryDelays[attempt]!, options.signal);

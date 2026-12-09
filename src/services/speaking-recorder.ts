@@ -199,3 +199,10 @@ export class SpeakingTurnRecorder implements SpeakingTurnRecorderLike {
     for (const turnId of [...this.pending.keys()]) this.settle(turnId, null);
   }
 }
+
+/** Creates and starts the default recorder; returns null when Web Audio recording is unavailable. */
+export async function startSpeakingRecorder(stream: MediaStream): Promise<SpeakingTurnRecorderLike | null> {
+  const recorder = new SpeakingTurnRecorder(stream);
+  await recorder.start();
+  return recorder.available ? recorder : null;
+}

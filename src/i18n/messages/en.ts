@@ -518,7 +518,6 @@ export const en: Record<MessageKey, Message> = {
   "speaking.error.disconnected": "The call was disconnected.",
   "speaking.error.iceUnavailable": "The browser produced no usable WebRTC network candidates. Turn off WebRTC-blocking extensions, proxies, or VPNs and try again.",
   "speaking.error.iceFailed": "The voice media connection couldn't be established. Check that UDP is allowed and turn off proxies, VPNs, or WebRTC-blocking extensions.",
-  "speaking.error.cancelled": "Connection cancelled.",
   "speaking.error.startFailed": "Couldn't start the voice session.",
   "speaking.error.micDenied": "Microphone access was denied. Allow it in your browser and try again.",
   "speaking.error.micMissing": "No microphone was found. Connect one and try again.",
@@ -530,8 +529,6 @@ export const en: Record<MessageKey, Message> = {
   "speaking.error.noFeedback": "The model didn't return complete feedback.",
   "speaking.error.trackFailed": "Couldn't enable the microphone track.",
   "speaking.error.recorderUnavailable": "Local audio recording is unavailable. Scoring will rely on the transcript; fluency and pronunciation may show “insufficient evidence”.",
-  "speaking.error.feedbackTimeout": "Feedback generation timed out.",
-  "speaking.error.feedbackConnect": "Couldn't connect to the model for feedback.",
   "speaking.error.interrupted": "Practice was interrupted.",
 
   "review.transcript": "English transcript",

@@ -1,13 +1,14 @@
 import type { MockAssessmentResult } from "../src/shared/speaking.js";
+import { SPEAKING_UPLOAD_LIMITS } from "../src/shared/speaking-upload.js";
 import type { MeasuredUsage } from "./services/model-usage.js";
 
 export const SPEAKING_MOCK_LIMITS = {
-  maxBatchBytes: 3_500_000,
-  maxClipBytes: 3_500_000,
-  maxExamBytes: 5_500_000,
+  maxBatchBytes: SPEAKING_UPLOAD_LIMITS.batchBytes,
+  maxClipBytes: SPEAKING_UPLOAD_LIMITS.clipBytes,
+  maxExamBytes: SPEAKING_UPLOAD_LIMITS.examBytes,
   maxUploadBodyBytes: 3_932_160,
-  maxClips: 40,
-  maxBatches: 4,
+  maxClips: SPEAKING_UPLOAD_LIMITS.maxClips,
+  maxBatches: SPEAKING_UPLOAD_LIMITS.maxBatches,
   maxUserBytes: 12 * 1024 * 1024,
   maxGlobalBytes: 120 * 1024 * 1024,
   assessmentStaleMs: 240_000,

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadLocalEnv } from "../server/local-env.js";
-import { speakingReviewRequest, type SpeakingReviewPart } from "../src/services/speaking-review.js";
+import { speakingReviewRequest, type SpeakingReviewPart } from "../src/shared/speaking-review.js";
 import type { SpeakingPart } from "../src/shared/speaking.js";
 
 type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh";

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Client } from "@neondatabase/serverless";
 import { LearningStore } from "../db.js";
 import { PostgresLearningStore } from "../postgres-store.js";
-import { SPEAKING_MOCK_LIMITS, speakingMockExamPrefix } from "../speaking-mock-types.js";
+import { SPEAKING_MOCK_LIMITS, activeSpeakingMockStatuses, speakingMockExamPrefix } from "../speaking-mock-types.js";
 import { BlobSpeakingAudioStore, FileSpeakingAudioStore } from "./speaking-audio-store.js";
 
 export interface SpeakingTempCleanupCounts {
@@ -11,8 +11,6 @@ export interface SpeakingTempCleanupCounts {
   objects: number;
   orphans: number;
 }
-
-const activeStatuses = ["uploading", "assessing", "failed", "abandoned"] as const;
 
 /** Removes expired temporary recordings for every local account plus old orphan files. */
 export async function cleanupLocalSpeakingTemp(
@@ -43,7 +41,7 @@ export async function cleanupLocalSpeakingTemp(
     const store = new LearningStore(join(usersDirectory, accountId + ".sqlite"), accountId);
     try {
       const expired = [
-        ...await store.expiredSpeakingMockExams(cutoff, activeStatuses, 100),
+        ...await store.expiredSpeakingMockExams(cutoff, activeSpeakingMockStatuses, 100),
         ...await store.expiredSpeakingMockExams(completedCutoff, ["completed"], 100),
       ];
       for (const exam of expired) {
@@ -81,7 +79,7 @@ export async function cleanupCloudSpeakingTemp(
   let exams = 0;
   let objects = 0;
   const expired = [
-    ...await catalog.expiredSpeakingMockExams(cutoff, activeStatuses, 100),
+    ...await catalog.expiredSpeakingMockExams(cutoff, activeSpeakingMockStatuses, 100),
     ...await catalog.expiredSpeakingMockExams(completedCutoff, ["completed"], 100),
   ];
   for (const exam of expired) {

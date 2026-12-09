@@ -1,5 +1,5 @@
 import { SpeakingConnection, type ModelEvent } from "../src/services/speaking-connection.js";
-import { speakingReviewRequest } from "../src/services/speaking-review.js";
+import { speakingReviewRequest } from "../src/shared/speaking-review.js";
 import { parseFeedback, speakingBand, type SpeakingPart } from "../src/shared/speaking.js";
 
 interface BenchmarkSample {

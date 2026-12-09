@@ -1,5 +1,7 @@
 import type { Activity, PluginManifest, Question, Section } from "./domain.js";
 
+export const uuidPattern = /^[a-f0-9-]{36}$/i;
+
 const sectionIds = new Set<Section>(["reading", "listening", "vocabulary"]);
 const safeId = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const isSafeId = (value: unknown): value is string => typeof value === "string" && safeId.test(value);

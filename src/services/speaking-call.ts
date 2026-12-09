@@ -2,7 +2,7 @@ import { t } from "../i18n/index.js";
 import type { SpeakingLine, SpeakingPart } from "../shared/speaking.js";
 import { SpeakingAudio } from "./speaking-audio.js";
 import { SpeakingConnection, speakingMicrophone, speakingModelError, type ModelEvent } from "./speaking-connection.js";
-import { SpeakingTurnRecorder, type RecordedTurnAudio, type SpeakingTurnRecorderLike } from "./speaking-recorder.js";
+import { startSpeakingRecorder, type RecordedTurnAudio, type SpeakingTurnRecorderLike } from "./speaking-recorder.js";
 import { examinerInstructions, type SpeakingTopic } from "./speaking-topics.js";
 
 export type CallPhase = "connecting" | "preparing" | "speaking" | "reviewing";
@@ -35,12 +35,6 @@ interface RecordedTurn {
   itemIds: string[];
   ended: boolean;
   audio?: Promise<RecordedTurnAudio | null>;
-}
-
-async function defaultCreateRecorder(stream: MediaStream): Promise<SpeakingTurnRecorderLike | null> {
-  const recorder = new SpeakingTurnRecorder(stream);
-  await recorder.start();
-  return recorder.available ? recorder : null;
 }
 
 export class SpeakingCall {
@@ -109,7 +103,7 @@ export class SpeakingCall {
       stream = await speakingMicrophone(this.options.microphoneId);
       if (!this.closed) {
         try {
-          const factory = this.options.createRecorder ?? defaultCreateRecorder;
+          const factory = this.options.createRecorder ?? startSpeakingRecorder;
           this.recorder = await factory(stream) ?? undefined;
           if (!this.recorder) this.events.warning?.(t("speaking.error.recorderUnavailable"));
         } catch (error) {
@@ -265,15 +259,30 @@ export class SpeakingCall {
     turn.audio = this.recorder?.endTurn(turn.turnId) ?? Promise.resolve(null);
   }
 
-  private holdForExaminer() {
-    this.examinerGate = true;
-    this.examinerHeard = false;
-    this.examinerSilentAt = 0;
+  private clearExaminerTimers() {
     clearTimeout(this.examinerMonitorTimer);
     clearTimeout(this.examinerTailTimer);
     clearTimeout(this.examinerHoldTimer);
     this.examinerMonitorTimer = undefined;
     this.examinerTailTimer = undefined;
+    this.examinerHoldTimer = undefined;
+  }
+
+  private sampleExaminerAudio(now = Date.now()) {
+    const signal = this.playback.ready && this.playback.hasVoice();
+    if (signal) {
+      this.examinerHeard = true;
+      this.examinerSilentAt = 0;
+    } else if (this.examinerHeard && !this.examinerSilentAt) {
+      this.examinerSilentAt = now;
+    }
+  }
+
+  private holdForExaminer() {
+    this.examinerGate = true;
+    this.examinerHeard = false;
+    this.examinerSilentAt = 0;
+    this.clearExaminerTimers();
     this.examinerHoldTimer = setTimeout(() => {
       this.examinerHoldTimer = undefined;
       if (this.examinerGate && !this.finishing) this.releaseExaminer();
@@ -282,24 +291,14 @@ export class SpeakingCall {
     const monitor = () => {
       this.examinerMonitorTimer = undefined;
       if (this.closed || this.finishing || !this.examinerGate) return;
-      if (this.playback.ready && this.playback.hasVoice()) {
-        this.examinerHeard = true;
-        this.examinerSilentAt = 0;
-      } else if (this.examinerHeard && !this.examinerSilentAt) {
-        this.examinerSilentAt = Date.now();
-      }
+      this.sampleExaminerAudio();
       this.examinerMonitorTimer = setTimeout(monitor, 120);
     };
     this.examinerMonitorTimer = setTimeout(monitor, 120);
   }
 
   private releaseExaminer() {
-    clearTimeout(this.examinerMonitorTimer);
-    clearTimeout(this.examinerTailTimer);
-    clearTimeout(this.examinerHoldTimer);
-    this.examinerMonitorTimer = undefined;
-    this.examinerTailTimer = undefined;
-    this.examinerHoldTimer = undefined;
+    this.clearExaminerTimers();
     const started = Date.now();
     const check = () => {
       this.examinerTailTimer = undefined;
@@ -308,13 +307,7 @@ export class SpeakingCall {
         return;
       }
       const now = Date.now();
-      const signal = this.playback.ready && this.playback.hasVoice();
-      if (signal) {
-        this.examinerHeard = true;
-        this.examinerSilentAt = 0;
-      } else if (this.examinerHeard && !this.examinerSilentAt) {
-        this.examinerSilentAt = now;
-      }
+      this.sampleExaminerAudio(now);
       const silentFor = this.examinerSilentAt ? now - this.examinerSilentAt : 0;
       const limit = this.playback.ready ? 2_500 : 800;
       if ((this.examinerHeard && silentFor >= 200) || now - started >= limit) {
@@ -365,12 +358,7 @@ export class SpeakingCall {
     // Keep the track alive but silent so the server VAD can observe silence and
     // commit the final utterance before the connection closes.
     this.connection.setMicrophone(false);
-    clearTimeout(this.examinerMonitorTimer);
-    clearTimeout(this.examinerTailTimer);
-    clearTimeout(this.examinerHoldTimer);
-    this.examinerMonitorTimer = undefined;
-    this.examinerTailTimer = undefined;
-    this.examinerHoldTimer = undefined;
+    this.clearExaminerTimers();
     this.examinerGate = false;
     this.waitingCommit = this.learnerSpeaking || this.uncommittedSpeech;
     if (this.waitingCommit) {
@@ -465,13 +453,8 @@ export class SpeakingCall {
     if (this.closed) return;
     clearTimeout(this.timer);
     clearTimeout(this.drainTimer);
-    clearTimeout(this.examinerMonitorTimer);
-    clearTimeout(this.examinerTailTimer);
-    clearTimeout(this.examinerHoldTimer);
+    this.clearExaminerTimers();
     this.drainTimer = undefined;
-    this.examinerMonitorTimer = undefined;
-    this.examinerTailTimer = undefined;
-    this.examinerHoldTimer = undefined;
     this.examinerGate = false;
     this.playback.close();
     this.recorder?.dispose();

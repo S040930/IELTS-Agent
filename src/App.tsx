@@ -5,6 +5,7 @@ import { causeLabel, confidenceLabel, descriptionDetails, difficultyLabel, kindL
 import type { MessageKey } from "./i18n/types.js";
 import type { Account } from "./shared/accounts.js";
 import { activitySummary, type ActivityMode, type AnswerDraft, type AttemptResult, type BootstrapData, type PlanTask, type PublicActivity, type Section } from "./shared/domain.js";
+import { percent, taipeiToday } from "./shared/format.js";
 import { coachMessageId, type CoachQuestion } from "./shared/coach.js";
 import { api, ApiError, errorMessage, setRequestAccount, setUnauthorizedHandler } from "./services/api.js";
 import { startPlanPolling } from "./services/plan-polling.js";
@@ -51,8 +52,6 @@ const partLabel: Record<"reading" | "listening", Record<number, string>> = {
 const partOptions = (section: "reading" | "listening") => section === "reading" ? [1, 2, 3] as const : [1, 2, 3, 4] as const;
 const coachKey = (id: string) => "coach-" + id;
 const railHiddenKey = "ielts-rail-hidden";
-const percent = (value: number, total: number) => total ? Math.round(value / total * 100) : 0;
-const taipeiToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
 const monthDay = (date: string) => new Intl.DateTimeFormat(localeTag(), { month: "long", day: "numeric", weekday: "long" }).format(new Date(date + "T12:00:00"));
 const themeOptions: Array<{ value: ThemeMode; labelKey: MessageKey; icon: IconName }> = [
   { value: "system", labelKey: "theme.system", icon: "monitor" },
