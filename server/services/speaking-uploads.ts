@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import type { MockAssessmentManifest, MockAssessmentResult } from "../../src/shared/speaking.js";
+import { speakingSampleIdPattern, type MockAssessmentManifest, type MockAssessmentResult } from "../../src/shared/speaking.js";
+import { uuidPattern } from "../../src/shared/validation.js";
 import { HttpError } from "../http-error.js";
 import { readMultipart } from "../http-body.js";
 import type { LearningRepository } from "../store-contract.js";
@@ -11,17 +12,15 @@ import {
   type ReserveSpeakingMockResult,
 } from "../speaking-mock-types.js";
 import type { MeasuredUsage } from "./model-usage.js";
-import { isMp3 } from "./mp3.js";
 import { assessSpeakingMockAudio, type SpeakingAssessment } from "./speaking-assessment.js";
+import { readClip } from "./speaking-clip.js";
 import type { SpeakingAudioStore } from "./speaking-audio-store.js";
 import {
   decodeSpeakingBatch,
   encodeSpeakingBatch,
-  speakingSampleIdPattern,
   SpeakingBatchFormatError,
 } from "./speaking-upload-format.js";
 
-const examIdPattern = /^[a-f0-9-]{36}$/i;
 const nowIso = () => new Date().toISOString();
 
 function stringField(form: FormData, name: string, message: string): string {
@@ -67,7 +66,7 @@ export async function receiveSpeakingUpload(req: IncomingMessage, input: {
   });
 
   const examId = stringField(form, "examId", "口语上传场次编号无效。").toLowerCase();
-  if (!examIdPattern.test(examId)) throw new HttpError("口语上传场次编号无效。", 400);
+  if (!uuidPattern.test(examId)) throw new HttpError("口语上传场次编号无效。", 400);
   const batchIndex = integerField(form, "batchIndex", "口语上传批次编号无效。", 0, SPEAKING_MOCK_LIMITS.maxBatches - 1);
   const batchCount = integerField(form, "batchCount", "口语上传批次数量无效。", 1, SPEAKING_MOCK_LIMITS.maxBatches);
   if (batchIndex >= batchCount) throw new HttpError("口语上传批次编号无效。", 400);
@@ -102,14 +101,11 @@ export async function receiveSpeakingUpload(req: IncomingMessage, input: {
   for (const sampleId of sampleIds) {
     const file = files.get(sampleId);
     if (!file) throw new HttpError("上传的音频与片段编号不一致。", 400);
-    if (file.size < 256 || file.size > SPEAKING_MOCK_LIMITS.maxClipBytes) {
-      throw new HttpError(`作答 ${sampleId} 的音频大小无效。`, 400);
-    }
-    if (file.type && !/^audio\/(?:mpeg|mp3)$/i.test(file.type) && file.type !== "application/octet-stream") {
-      throw new HttpError(`作答 ${sampleId} 的音频格式无效。`, 400);
-    }
-    const bytes = Buffer.from(await file.arrayBuffer());
-    if (!isMp3(bytes)) throw new HttpError(`作答 ${sampleId} 不是有效的 MP3 音频。`, 400);
+    const bytes = await readClip(file, sampleId, {
+      minBytes: 256,
+      maxBytes: SPEAKING_MOCK_LIMITS.maxClipBytes,
+      checkMime: true,
+    });
     totalBytes += bytes.length;
     clips.push({ sampleId, bytes });
   }
@@ -182,17 +178,15 @@ export async function assessSpeakingMockFromUploads(input: {
       for (const answer of part.answers) if (answer.audio) expected.add(answer.sampleId);
     }
     const stored = current.batches.filter(batch => batch.stored);
-    const bySample = new Map<string, number>();
+    const seen = new Set<string>();
     for (const batch of stored) {
       for (const sampleId of batch.sampleIds) {
-        if (bySample.has(sampleId)) throw new HttpError("作答原声编号重复，请重新上传。", 422, "upload_incomplete");
-        bySample.set(sampleId, batch.index);
+        if (seen.has(sampleId)) throw new HttpError("作答原声编号重复，请重新上传。", 422, "upload_incomplete");
+        seen.add(sampleId);
       }
     }
     const totalBytes = stored.reduce((sum, batch) => sum + batch.bytes, 0);
-    if (expected.size === 0 || bySample.size !== expected.size ||
-        [...expected].some(sampleId => !bySample.has(sampleId)) ||
-        totalBytes > SPEAKING_MOCK_LIMITS.maxExamBytes) {
+    if (expected.size === 0 || totalBytes > SPEAKING_MOCK_LIMITS.maxExamBytes) {
       throw new HttpError("作答原声尚未完整上传，请重新上传。", 422, "upload_incomplete");
     }
 

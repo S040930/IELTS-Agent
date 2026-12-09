@@ -28,7 +28,7 @@ import { AiClient } from "./services/ai-client.js";
 import { AiPlanner, diffPlan, type PlanningInput } from "./services/ai-planner.js";
 import { buildPlanningUnits, completeQuestionGroups, expandQuestionGroups } from "./services/planning-units.js";
 import { composeMock, isMockActivityId, listCompleteMocks, mockTiming } from "./services/mock-sets.js";
-import { assertActivity } from "../src/shared/validation.js";
+import { assertActivity, uuidPattern } from "../src/shared/validation.js";
 
 export interface ServerOptions {
   dataDirectory?: string;
@@ -459,7 +459,7 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         if (!user) throw new HttpError("请先登录再继续学习。", 401);
         const input = await readJson(req, 300_000);
         const examId = requiredString(input, "examId", 64).toLowerCase();
-        if (!/^[a-f0-9-]{36}$/i.test(examId)) throw new HttpError("口语上传场次编号无效。", 400);
+        if (!uuidPattern.test(examId)) throw new HttpError("口语上传场次编号无效。", 400);
         const manifest = parseMockAssessmentManifest(input.manifest);
         if (!manifest) throw new HttpError("口语终评清单无效。", 400);
         if (!await user.accounts.allowAuthRequest("speaking-assess:" + user.account.id, 6)) {
@@ -468,23 +468,17 @@ export async function createApp(options: ServerOptions = {}): Promise<{
         const assessment = await assessSpeakingMockFromUploads({
           userId: user.account.id, examId, manifest, repository: store, audio: speakingAudio, locale,
         });
+        const result = assessment.cached ? assessment.result : assessment.assessment.result;
+        const model = assessment.cached ? assessment.model : assessment.assessment.model;
+        const usage = assessment.cached ? assessment.usage : assessment.assessment.usage;
         try {
-          if (assessment.cached) {
-            if (assessment.model && assessment.usage) {
-              await user.accounts.recordUsage(user.account.id, "assessment:" + examId, "voice", assessment.model, assessment.usage);
-            }
-            sendJson(res, 200, assessment.result);
-          } else {
-            await user.accounts.recordUsage(
-              user.account.id, "assessment:" + examId, "voice",
-              assessment.assessment.model, assessment.assessment.usage,
-            );
-            sendJson(res, 200, assessment.assessment.result);
+          if (model && usage) {
+            await user.accounts.recordUsage(user.account.id, "assessment:" + examId, "voice", model, usage);
           }
         } catch (error) {
           console.error("[speaking:assessment] usage recording failed", error instanceof Error ? error.message : String(error));
-          sendJson(res, 200, assessment.cached ? assessment.result : assessment.assessment.result);
         }
+        sendJson(res, 200, result);
         return;
       }
       const assessment = await assessSpeakingMock(req, locale);

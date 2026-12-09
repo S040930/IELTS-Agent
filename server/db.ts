@@ -21,6 +21,7 @@ import { StoreError } from "./store-error.js";
 import { planReplacementError } from "../src/shared/plan-rules.js";
 import { examDeadline, type ExamTiming } from "../src/shared/domain.js";
 import { coachMessageId } from "../src/shared/coach.js";
+import { taipeiDateAfter, taipeiToday } from "../src/shared/format.js";
 import { parseStoredJson as parse } from "./store-json.js";
 import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
 import { rebuildReviewScheduleEntries, type ReviewAttemptRow } from "./services/review-rebuild.js";
@@ -29,10 +30,16 @@ import {
   SPEAKING_MOCK_LIMITS,
   type ClaimSpeakingMockResult,
   type ReserveSpeakingMockResult,
-  type SpeakingMockBatchEntry,
   type SpeakingMockExamRecord,
   type SpeakingMockExamStatus,
 } from "./speaking-mock-types.js";
+import {
+  claimSpeakingMockDecision,
+  mergeSpeakingMockBatch,
+  speakingMockBatchTotals,
+  speakingMockExamRecord,
+  speakingMockQuotaScope,
+} from "./speaking-mock-state.js";
 
 const utcNow = () => new Date().toISOString();
 
@@ -135,29 +142,10 @@ export class LearningStore {
     return Number(result.changes) === 1;
   }
 
-  private speakingMockExamRow(row: Record<string, unknown>): SpeakingMockExamRecord {
-    const batches = parse<SpeakingMockBatchEntry[]>(row.batches_json, []);
-    const result = parse<MockAssessmentResult | null>(row.result_json, null);
-    const usage = parse<MeasuredUsage | null>(row.usage_json, null);
-    return {
-      userId: String(row.user_id), examId: String(row.exam_id),
-      status: String(row.status) as SpeakingMockExamStatus,
-      batches: Array.isArray(batches) ? batches : [],
-      clipCount: Number(row.clip_count ?? 0), totalBytes: Number(row.total_bytes ?? 0),
-      ...(row.manifest_hash ? { manifestHash: String(row.manifest_hash) } : {}),
-      ...(result ? { result } : {}),
-      ...(row.model ? { model: String(row.model) } : {}),
-      ...(usage ? { usage } : {}),
-      ...(row.error ? { error: String(row.error) } : {}),
-      createdAt: String(row.created_at), updatedAt: String(row.updated_at),
-      ...(row.claimed_at ? { claimedAt: String(row.claimed_at) } : {}),
-    };
-  }
-
   speakingMockExam(examId: string): SpeakingMockExamRecord | undefined {
     const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
       .get(this.learnerId, examId) as Record<string, unknown> | undefined;
-    return row ? this.speakingMockExamRow(row) : undefined;
+    return row ? speakingMockExamRecord(row) : undefined;
   }
 
   reserveSpeakingMockBatch(examId: string, batch: {
@@ -167,17 +155,13 @@ export class LearningStore {
     try {
       const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
         .get(this.learnerId, examId) as Record<string, unknown> | undefined;
-      const existing = row ? this.speakingMockExamRow(row) : undefined;
+      const existing = row ? speakingMockExamRecord(row) : undefined;
       if (existing?.status === "abandoned") { this.database.exec("ROLLBACK"); return { status: "expired" }; }
       if (existing && (existing.status === "completed" || existing.status === "assessing")) {
         this.database.exec("ROLLBACK");
         return { status: "busy" };
       }
-      const batches = (existing?.batches ?? []).filter(item => item.index !== batch.index);
-      batches.push({ index: batch.index, bytes: batch.bytes, sampleIds: [...batch.sampleIds], stored: false });
-      batches.sort((left, right) => left.index - right.index);
-      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
-      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      const { batches, clipCount, totalBytes } = mergeSpeakingMockBatch(existing, batch);
       if (batches.length > SPEAKING_MOCK_LIMITS.maxBatches || clipCount > SPEAKING_MOCK_LIMITS.maxClips ||
           totalBytes > limits.maxExamBytes) {
         this.database.exec("ROLLBACK");
@@ -188,10 +172,12 @@ export class LearningStore {
         WHERE user_id=? AND status IN ${active}`).get(this.learnerId) as { bytes: number };
       const globalRow = this.database.prepare(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
         WHERE status IN ${active}`).get() as { bytes: number };
-      const userBytes = Number(userRow.bytes) - (existing?.totalBytes ?? 0) + totalBytes;
-      const globalBytes = Number(globalRow.bytes) - (existing?.totalBytes ?? 0) + totalBytes;
-      if (userBytes > limits.maxUserBytes) { this.database.exec("ROLLBACK"); return { status: "over_limit", scope: "user" }; }
-      if (globalBytes > limits.maxGlobalBytes) { this.database.exec("ROLLBACK"); return { status: "over_limit", scope: "global" }; }
+      const scope = speakingMockQuotaScope({
+        userBytes: Number(userRow.bytes), globalBytes: Number(globalRow.bytes),
+        previousBytes: existing?.totalBytes ?? 0, nextBytes: totalBytes,
+        maxUserBytes: limits.maxUserBytes, maxGlobalBytes: limits.maxGlobalBytes,
+      });
+      if (scope) { this.database.exec("ROLLBACK"); return { status: "over_limit", scope }; }
       if (existing) {
         this.database.prepare(`UPDATE speaking_mock_exams SET status='uploading', batches_json=?, clip_count=?,
           total_bytes=?, updated_at=?, claimed_at=NULL, error=NULL WHERE user_id=? AND exam_id=?`)
@@ -217,7 +203,7 @@ export class LearningStore {
       const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
         .get(this.learnerId, examId) as Record<string, unknown> | undefined;
       if (!row) { this.database.exec("ROLLBACK"); return; }
-      const record = this.speakingMockExamRow(row);
+      const record = speakingMockExamRecord(row);
       let changed = false;
       const batches = record.batches.map(item => {
         if (item.index !== index || item.stored) return item;
@@ -240,10 +226,8 @@ export class LearningStore {
       const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
         .get(this.learnerId, examId) as Record<string, unknown> | undefined;
       if (!row) { this.database.exec("ROLLBACK"); return; }
-      const record = this.speakingMockExamRow(row);
-      const batches = record.batches.filter(item => item.index !== index);
-      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
-      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      const record = speakingMockExamRecord(row);
+      const { batches, clipCount, totalBytes } = speakingMockBatchTotals(record.batches.filter(item => item.index !== index));
       this.database.prepare(`UPDATE speaking_mock_exams SET batches_json=?, clip_count=?, total_bytes=?, updated_at=?
         WHERE user_id=? AND exam_id=?`).run(JSON.stringify(batches), clipCount, totalBytes, now, this.learnerId, examId);
       this.database.exec("COMMIT");
@@ -258,21 +242,9 @@ export class LearningStore {
     try {
       const row = this.database.prepare("SELECT * FROM speaking_mock_exams WHERE user_id=? AND exam_id=?")
         .get(this.learnerId, examId) as Record<string, unknown> | undefined;
-      if (!row) { this.database.exec("ROLLBACK"); return { status: "expired" }; }
-      const record = this.speakingMockExamRow(row);
-      if (record.status === "abandoned") { this.database.exec("ROLLBACK"); return { status: "expired" }; }
-      if (record.manifestHash && record.manifestHash !== manifestHash) {
-        this.database.exec("ROLLBACK");
-        return { status: "conflict" };
-      }
-      if (record.status === "completed") {
-        this.database.exec("ROLLBACK");
-        return { status: "completed", exam: record };
-      }
-      if (record.status === "assessing" && record.claimedAt && record.claimedAt >= staleBefore) {
-        this.database.exec("ROLLBACK");
-        return { status: "busy" };
-      }
+      const record = row ? speakingMockExamRecord(row) : undefined;
+      const decision = claimSpeakingMockDecision(record, manifestHash, staleBefore);
+      if (decision) { this.database.exec("ROLLBACK"); return decision; }
       this.database.prepare(`UPDATE speaking_mock_exams SET status='assessing', claimed_at=?, updated_at=?,
         manifest_hash=COALESCE(manifest_hash, ?), error=NULL WHERE user_id=? AND exam_id=?`)
         .run(now, now, manifestHash, this.learnerId, examId);
@@ -854,13 +826,11 @@ export class LearningStore {
   }
 
   today(): string {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return taipeiToday();
   }
 
   private dateAfter(days: number): string {
-    const next = new Date(`${this.today()}T12:00:00+08:00`);
-    next.setDate(next.getDate() + days);
-    return next.toISOString().slice(0, 10);
+    return taipeiDateAfter(this.today(), days);
   }
 
   close(): void { this.database.close(); }

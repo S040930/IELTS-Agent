@@ -13,6 +13,7 @@ import { planReplacementError } from "../src/shared/plan-rules.js";
 import { examDeadline, type ExamTiming } from "../src/shared/domain.js";
 import { assertActivity } from "../src/shared/validation.js";
 import { coachMessageId } from "../src/shared/coach.js";
+import { taipeiDateAfter, taipeiToday } from "../src/shared/format.js";
 import { parseStoredJson as parse } from "./store-json.js";
 import { buildSkillEvidence, type EvidenceAttemptRow, type EvidenceCauseRow } from "./services/skill-evidence.js";
 import { rebuildReviewScheduleEntries, type ReviewAttemptRow } from "./services/review-rebuild.js";
@@ -21,10 +22,16 @@ import {
   SPEAKING_MOCK_LIMITS,
   type ClaimSpeakingMockResult,
   type ReserveSpeakingMockResult,
-  type SpeakingMockBatchEntry,
   type SpeakingMockExamRecord,
   type SpeakingMockExamStatus,
 } from "./speaking-mock-types.js";
+import {
+  claimSpeakingMockDecision,
+  mergeSpeakingMockBatch,
+  speakingMockBatchTotals,
+  speakingMockExamRecord,
+  speakingMockQuotaScope,
+} from "./speaking-mock-state.js";
 
 type Row = Record<string, unknown>;
 type QueryClient = Pick<Client, "query">;
@@ -105,25 +112,6 @@ export class PostgresLearningStore implements LearningRepository {
     return result.rowCount === 1;
   }
 
-  private speakingMockExamRow(row: Row): SpeakingMockExamRecord {
-    const batches = parse<SpeakingMockBatchEntry[]>(row.batches_json, []);
-    const result = parse<MockAssessmentResult | null>(row.result_json, null);
-    const usage = parse<MeasuredUsage | null>(row.usage_json, null);
-    return {
-      userId: String(row.user_id), examId: String(row.exam_id),
-      status: String(row.status) as SpeakingMockExamStatus,
-      batches: Array.isArray(batches) ? batches : [],
-      clipCount: Number(row.clip_count ?? 0), totalBytes: Number(row.total_bytes ?? 0),
-      ...(row.manifest_hash ? { manifestHash: String(row.manifest_hash) } : {}),
-      ...(result ? { result } : {}),
-      ...(row.model ? { model: String(row.model) } : {}),
-      ...(usage ? { usage } : {}),
-      ...(row.error ? { error: String(row.error) } : {}),
-      createdAt: String(row.created_at), updatedAt: String(row.updated_at),
-      ...(row.claimed_at ? { claimedAt: String(row.claimed_at) } : {}),
-    };
-  }
-
   private async withSpeakingMockExamLock<T>(
     examId: string,
     action: (row: Row | undefined) => Promise<T>,
@@ -143,23 +131,19 @@ export class PostgresLearningStore implements LearningRepository {
 
   async speakingMockExam(examId: string): Promise<SpeakingMockExamRecord | undefined> {
     const row = await this.one("SELECT * FROM speaking_mock_exams WHERE user_id=$1 AND exam_id=$2", [this.userId, examId]);
-    return row ? this.speakingMockExamRow(row) : undefined;
+    return row ? speakingMockExamRecord(row) : undefined;
   }
 
   async reserveSpeakingMockBatch(examId: string, batch: {
     index: number; bytes: number; sampleIds: string[];
   }, nowValue: string, limits: { maxExamBytes: number; maxUserBytes: number; maxGlobalBytes: number }): Promise<ReserveSpeakingMockResult> {
     return this.withSpeakingMockExamLock(examId, async (row) => {
-      const existing = row ? this.speakingMockExamRow(row) : undefined;
+      const existing = row ? speakingMockExamRecord(row) : undefined;
       if (existing?.status === "abandoned") return { status: "expired" as const };
       if (existing && (existing.status === "completed" || existing.status === "assessing")) {
         return { status: "busy" as const };
       }
-      const batches = (existing?.batches ?? []).filter(item => item.index !== batch.index);
-      batches.push({ index: batch.index, bytes: batch.bytes, sampleIds: [...batch.sampleIds], stored: false });
-      batches.sort((left, right) => left.index - right.index);
-      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
-      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      const { batches, clipCount, totalBytes } = mergeSpeakingMockBatch(existing, batch);
       if (batches.length > SPEAKING_MOCK_LIMITS.maxBatches || clipCount > SPEAKING_MOCK_LIMITS.maxClips ||
           totalBytes > limits.maxExamBytes) {
         return { status: "over_limit" as const, scope: "exam" as const };
@@ -169,10 +153,12 @@ export class PostgresLearningStore implements LearningRepository {
         WHERE user_id=$1 AND status IN ${active}`, [this.userId]);
       const globalRow = await this.one(`SELECT COALESCE(SUM(total_bytes),0) AS bytes FROM speaking_mock_exams
         WHERE status IN ${active}`);
-      const userBytes = Number(userRow?.bytes ?? 0) - (existing?.totalBytes ?? 0) + totalBytes;
-      const globalBytes = Number(globalRow?.bytes ?? 0) - (existing?.totalBytes ?? 0) + totalBytes;
-      if (userBytes > limits.maxUserBytes) return { status: "over_limit" as const, scope: "user" as const };
-      if (globalBytes > limits.maxGlobalBytes) return { status: "over_limit" as const, scope: "global" as const };
+      const scope = speakingMockQuotaScope({
+        userBytes: Number(userRow?.bytes ?? 0), globalBytes: Number(globalRow?.bytes ?? 0),
+        previousBytes: existing?.totalBytes ?? 0, nextBytes: totalBytes,
+        maxUserBytes: limits.maxUserBytes, maxGlobalBytes: limits.maxGlobalBytes,
+      });
+      if (scope) return { status: "over_limit" as const, scope };
       if (existing) {
         await this.client.query(`UPDATE speaking_mock_exams SET status='uploading', batches_json=$3, clip_count=$4,
           total_bytes=$5, updated_at=$6, claimed_at=NULL, error=NULL WHERE user_id=$1 AND exam_id=$2`,
@@ -184,14 +170,14 @@ export class PostgresLearningStore implements LearningRepository {
           [this.userId, examId, JSON.stringify(batches), clipCount, totalBytes, nowValue]);
       }
       const saved = await this.one("SELECT * FROM speaking_mock_exams WHERE user_id=$1 AND exam_id=$2", [this.userId, examId]);
-      return { status: "ok" as const, exam: this.speakingMockExamRow(saved!) };
+      return { status: "ok" as const, exam: speakingMockExamRecord(saved!) };
     });
   }
 
   async markSpeakingMockBatchStored(examId: string, index: number, nowValue: string): Promise<void> {
     await this.withSpeakingMockExamLock(examId, async (row) => {
       if (!row) return;
-      const record = this.speakingMockExamRow(row);
+      const record = speakingMockExamRecord(row);
       let changed = false;
       const batches = record.batches.map(item => {
         if (item.index !== index || item.stored) return item;
@@ -207,10 +193,8 @@ export class PostgresLearningStore implements LearningRepository {
   async removeSpeakingMockBatch(examId: string, index: number, nowValue: string): Promise<void> {
     await this.withSpeakingMockExamLock(examId, async (row) => {
       if (!row) return;
-      const record = this.speakingMockExamRow(row);
-      const batches = record.batches.filter(item => item.index !== index);
-      const clipCount = batches.reduce((sum, item) => sum + item.sampleIds.length, 0);
-      const totalBytes = batches.reduce((sum, item) => sum + item.bytes, 0);
+      const record = speakingMockExamRecord(row);
+      const { batches, clipCount, totalBytes } = speakingMockBatchTotals(record.batches.filter(item => item.index !== index));
       await this.client.query(`UPDATE speaking_mock_exams SET batches_json=$3, clip_count=$4, total_bytes=$5, updated_at=$6
         WHERE user_id=$1 AND exam_id=$2`, [this.userId, examId, JSON.stringify(batches), clipCount, totalBytes, nowValue]);
     });
@@ -218,16 +202,9 @@ export class PostgresLearningStore implements LearningRepository {
 
   async claimSpeakingMockAssessment(examId: string, manifestHash: string, nowValue: string, staleBefore: string): Promise<ClaimSpeakingMockResult> {
     return this.withSpeakingMockExamLock(examId, async (row) => {
-      if (!row) return { status: "expired" as const };
-      const record = this.speakingMockExamRow(row);
-      if (record.status === "abandoned") return { status: "expired" as const };
-      if (record.manifestHash && record.manifestHash !== manifestHash) {
-        return { status: "conflict" as const };
-      }
-      if (record.status === "completed") return { status: "completed" as const, exam: record };
-      if (record.status === "assessing" && record.claimedAt && record.claimedAt >= staleBefore) {
-        return { status: "busy" as const };
-      }
+      const record = row ? speakingMockExamRecord(row) : undefined;
+      const decision = claimSpeakingMockDecision(record, manifestHash, staleBefore);
+      if (decision) return decision;
       await this.client.query(`UPDATE speaking_mock_exams SET status='assessing', claimed_at=$3, updated_at=$3,
         manifest_hash=COALESCE(manifest_hash, $4), error=NULL WHERE user_id=$1 AND exam_id=$2`,
         [this.userId, examId, nowValue, manifestHash]);
@@ -544,7 +521,7 @@ export class PostgresLearningStore implements LearningRepository {
     }
   }
   private dateAfter(days: number): string {
-    const date = new Date(`${this.today()}T12:00:00+08:00`); date.setDate(date.getDate() + days); return date.toISOString().slice(0, 10);
+    return taipeiDateAfter(this.today(), days);
   }
   async submitDraft(draft: AnswerDraft, activity: Activity, responses: QuestionResult[]): Promise<AttemptResult> {
     if (!["mock", "review", "practice"].includes(draft.mode)) throw new Error("练习模式无效");
@@ -661,7 +638,7 @@ export class PostgresLearningStore implements LearningRepository {
       throw error;
     }
   }
-  today(): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }
+  today(): string { return taipeiToday(); }
   async reviews(today = this.today()): Promise<Array<{ questionId: string; activityId: string; pluginId: Section; dueDate: string; lastResult: string; streak: number }>> {
     return (await this.rows("SELECT question_id AS \"questionId\", activity_id AS \"activityId\", plugin_id AS \"pluginId\", due_date AS \"dueDate\", last_result AS \"lastResult\", streak FROM review_schedule WHERE user_id=$2 AND due_date <= $1 ORDER BY due_date", [today, this.userId])).map((row) => ({ questionId: String(row.questionId), activityId: String(row.activityId), pluginId: row.pluginId as Section, dueDate: String(row.dueDate), lastResult: String(row.lastResult), streak: Number(row.streak) }));
   }

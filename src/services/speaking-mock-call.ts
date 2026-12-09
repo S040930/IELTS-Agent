@@ -5,7 +5,7 @@ import type {
 } from "../shared/speaking.js";
 import { SpeakingAudio } from "./speaking-audio.js";
 import { SpeakingConnection, speakingMicrophone, speakingModelError, type ModelEvent } from "./speaking-connection.js";
-import { SpeakingTurnRecorder, type RecordedTurnAudio, type SpeakingTurnRecorderLike } from "./speaking-recorder.js";
+import { startSpeakingRecorder, type RecordedTurnAudio, type SpeakingTurnRecorderLike } from "./speaking-recorder.js";
 import type { SpeakingMockPaper } from "./speaking-topics.js";
 
 export type MockStatus = "connecting" | "waiting" | "examiner" | "answer" | "preparing" | "longTurn" | "wrappingUp" | "reviewing";
@@ -19,12 +19,6 @@ export interface SpeakingMockBundle {
 }
 
 export type MockRecorderFactory = (stream: MediaStream) => Promise<SpeakingTurnRecorderLike | null>;
-
-async function defaultRecorder(stream: MediaStream): Promise<SpeakingTurnRecorderLike | null> {
-  const recorder = new SpeakingTurnRecorder(stream);
-  await recorder.start();
-  return recorder.available ? recorder : null;
-}
 
 interface MockEvents {
   stage: (stage: MockStage) => void;
@@ -95,7 +89,6 @@ interface Capture {
   itemId: string;
   part: SpeakingPart | 0;
   state: "speaking" | "stopped" | "committed" | "confirmed" | "failed";
-  audioCommitted?: boolean;
   line?: SpeakingLine;
   clarification?: boolean;
   turnId?: string;
@@ -203,7 +196,7 @@ export class SpeakingMockCall {
 
   constructor(
     private paper: SpeakingMockPaper, private events: MockEvents,
-    private createRecorder: MockRecorderFactory = defaultRecorder,
+    private createRecorder: MockRecorderFactory = startSpeakingRecorder,
     private microphoneId?: string,
   ) {
     const segments = paper[1].segments ?? [];
@@ -413,7 +406,6 @@ export class SpeakingMockCall {
       if (activePart) this.recorded[activePart].push(capture);
       if (activeTurnId) this.recordedTurns.find(turn => turn.turnId === activeTurnId)?.captureIds.push(id);
     }
-    if (capture && event.type === "input_audio_buffer.committed") capture.audioCommitted = true;
     if (!capture || capture.state === "confirmed" || capture.state === "failed") return;
     if (event.type === "input_audio_buffer.speech_stopped" && capture.state === "speaking") capture.state = "stopped";
     if (event.type === "input_audio_buffer.committed") capture.state = "committed";

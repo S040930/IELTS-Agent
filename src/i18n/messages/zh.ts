@@ -516,7 +516,6 @@ export const zh = {
   "speaking.error.disconnected": "通话连接中断。",
   "speaking.error.iceUnavailable": "浏览器没有生成可用的 WebRTC 网络候选。请关闭拦截 WebRTC 的扩展、代理或 VPN 后重试。",
   "speaking.error.iceFailed": "语音媒体通道未能连通。请确认网络允许 UDP，并关闭代理、VPN 或拦截 WebRTC 的扩展后重试。",
-  "speaking.error.cancelled": "连接已取消。",
   "speaking.error.startFailed": "无法开始语音练习。",
   "speaking.error.micDenied": "麦克风权限被拒绝，请在浏览器中允许后重试。",
   "speaking.error.micMissing": "未找到麦克风，请连接设备后重试。",
@@ -528,8 +527,6 @@ export const zh = {
   "speaking.error.noFeedback": "模型未返回完整反馈。",
   "speaking.error.trackFailed": "无法开启麦克风音轨。",
   "speaking.error.recorderUnavailable": "本次无法在本地录音，评分只能依据转写，发音和流利度可能显示“证据不足”。",
-  "speaking.error.feedbackTimeout": "反馈生成超时。",
-  "speaking.error.feedbackConnect": "未能连接到模型生成反馈。",
   "speaking.error.interrupted": "练习已中断。",
 
   "review.transcript": "英文对话字幕",

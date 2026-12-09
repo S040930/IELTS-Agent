@@ -106,9 +106,6 @@ export const api = {
   speakingHistory: () => request<{ sessions: SpeakingSessionSummary[]; configurationError: string | null }>("/api/speaking/sessions"),
   speakingRecord: (id: string) => request<SpeakingSessionRecord>("/api/speaking/sessions/" + encodeURIComponent(id)),
   saveSpeaking: (record: SpeakingSessionRecord) => request<{ id: string }>("/api/speaking/sessions", { method: "POST", body: JSON.stringify(record) }),
-  assessSpeakingMock: (formData: FormData, signal?: AbortSignal) =>
-    request<MockAssessmentResult>("/api/speaking/mock/assessment", { method: "POST", body: formData, signal },
-      body => parseMockAssessmentResult(body) !== null, SPEAKING_ASSESSMENT_DEADLINE_MS),
   uploadSpeakingMockBatch: (formData: FormData, signal?: AbortSignal) =>
     request<{ ok: true; stored: string[]; clipCount: number; totalBytes: number }>(
       "/api/speaking/mock/uploads", { method: "POST", body: formData, signal },

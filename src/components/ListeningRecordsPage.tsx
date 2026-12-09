@@ -3,12 +3,9 @@ import { localeTag, t, useI18n } from "../i18n/index.js";
 import { difficultyLabel, modeLabel } from "../i18n/labels.js";
 import { api, errorMessage } from "../services/api.js";
 import type { ActivityMode, SectionAttemptSummary } from "../shared/domain.js";
+import { percent } from "../shared/format.js";
 import type { DeleteRecordRequest } from "./ConfirmDeleteDialog.js";
 import { Icon } from "./Icon.js";
-
-export type DeleteAttemptRequest = DeleteRecordRequest;
-
-const percent = (value: number, total: number) => (total ? Math.round((value / total) * 100) : 0);
 
 function cleanRecordTitle(section: "reading" | "listening", title: string, part?: 1 | 2 | 3 | 4): string {
   return section === "listening" && part ? title.replace(new RegExp(`^(?:\\d+\\.\\s*)?P${part}\\s+`, "i"), "") : title;

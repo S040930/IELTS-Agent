@@ -1,3 +1,5 @@
+import { uuidPattern } from "./validation.js";
+
 export type SpeakingPart = 1 | 2 | 3;
 
 export type SpeakingTopicTitle = Readonly<{ zh: string; en: string }>;
@@ -171,14 +173,14 @@ function parseSection(value: unknown): SpeakingMockSection | null {
 const reviewFailures = new Set<SpeakingReviewFailure>([
   "no_answers", "timeout", "disconnected", "invalid", "unavailable", "payload_too_large",
 ]);
-const sampleIdPattern = /^P([123])-(\d{1,2})$/;
+export const speakingSampleIdPattern = /^P([123])-(\d{1,2})$/;
 
 function parseSampleIds(value: unknown, part: SpeakingPart): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > 40) return null;
   const ids: string[] = [];
   for (const id of value) {
     if (!shortText(id, 20)) return null;
-    const match = sampleIdPattern.exec(id);
+    const match = speakingSampleIdPattern.exec(id);
     if (!match || Number(match[1]) !== part || ids.includes(id)) return null;
     ids.push(id);
   }
@@ -232,7 +234,7 @@ export function parseMockAssessmentManifest(value: unknown): MockAssessmentManif
     const answers: MockAssessmentTurnManifest[] = [];
     for (const answer of candidate.answers) {
       if (!object(answer) || !shortText(answer.sampleId, 20)) return null;
-      const match = sampleIdPattern.exec(answer.sampleId);
+      const match = speakingSampleIdPattern.exec(answer.sampleId);
       if (!match || Number(match[1]) !== part || seenSamples.has(answer.sampleId)) return null;
       if (!shortText(answer.question, 2000)) return null;
       if (answer.transcript !== undefined && !shortText(answer.transcript, 16_000)) return null;
@@ -265,7 +267,7 @@ export function parseMockAssessmentResult(value: unknown): MockAssessmentResult 
 }
 
 export function parseSpeakingRecord(value: unknown): SpeakingSessionRecord | null {
-  if (!object(value) || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/i.test(value.id) ||
+  if (!object(value) || typeof value.id !== "string" || !uuidPattern.test(value.id) ||
       !shortText(value.topic, 150) || !value.topic.trim() || !shortText(value.endedAt, 30) ||
       !Number.isFinite(Date.parse(value.endedAt))) return null;
   const feedback = parseFeedback(value.feedback);

@@ -1,9 +1,9 @@
+import { speakingSampleIdPattern } from "../../src/shared/speaking.js";
 import { isMp3 } from "./mp3.js";
 
 export const speakingBatchMagic = Buffer.from("IUP1", "ascii");
 export const speakingBatchVersion = 1;
 export const speakingBatchMaxHeaderBytes = 64 * 1024;
-export const speakingSampleIdPattern = /^P([123])-(\d{1,2})$/;
 
 export interface SpeakingUploadBatchHeader {
   version: 1;

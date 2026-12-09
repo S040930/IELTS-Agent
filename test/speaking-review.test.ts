@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { speakingMockAssessmentRequest, speakingReviewRequest, type SpeakingReviewPart } from "../src/services/speaking-review.js";
+import { speakingMockAssessmentRequest, speakingReviewRequest, type SpeakingReviewPart } from "../src/shared/speaking-review.js";
 import {
   parseFeedback, parseMockAssessmentManifest, parseSpeakingRecord, speakingBand,
   type MockAssessmentManifest, type SpeakingMockRecord,

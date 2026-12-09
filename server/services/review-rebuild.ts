@@ -1,4 +1,5 @@
 import type { ActivityMode, QuestionResult, Section } from "../../src/shared/domain.js";
+import { taipeiDateAfter } from "../../src/shared/format.js";
 import { parseStoredJson } from "../store-json.js";
 
 export interface ReviewAttemptRow {
@@ -18,18 +19,6 @@ export interface ReviewScheduleEntry {
   dueDate: string;
   lastResult: string;
   lastSeen: string;
-}
-
-export function taipeiDateAfter(timestamp: string, days: number): string {
-  const day = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(timestamp));
-  const next = new Date(`${day}T12:00:00+08:00`);
-  next.setDate(next.getDate() + days);
-  return next.toISOString().slice(0, 10);
 }
 
 /**

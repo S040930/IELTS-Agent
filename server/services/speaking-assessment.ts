@@ -8,18 +8,19 @@ import {
   type SpeakingPart,
 } from "../../src/shared/speaking.js";
 import { speakingMockAssessmentRequest, speakingReviewRequest } from "../../src/shared/speaking-review.js";
+import { SPEAKING_UPLOAD_LIMITS } from "../../src/shared/speaking-upload.js";
+import { uuidPattern } from "../../src/shared/validation.js";
 import { readBody, readMultipart } from "../http-body.js";
 import { HttpError } from "../http-error.js";
 import { omniAssessmentUsage, type MeasuredUsage } from "./model-usage.js";
-import { isMp3 } from "./mp3.js";
+import { readClip } from "./speaking-clip.js";
 import {
   assessmentModel, assessmentReasoningEffort, speakingApiKey, speakingCompletionsUrl,
   speakingConfigurationError, speakingRegion,
 } from "./speaking.js";
 
-export const maxAssessmentBytes = 4 * 1024 * 1024;
+const maxAssessmentBytes = 4 * 1024 * 1024;
 const assessmentTimeoutMs = 120_000;
-const maxTurnAudioBytes = 3_500_000;
 
 export interface SpeakingAssessment {
   result: MockAssessmentResult;
@@ -59,13 +60,10 @@ async function manifestAudio(manifest: MockAssessmentManifest, form: FormData): 
         if (value !== null) throw new HttpError(`作答 ${answer.sampleId} 标记为无音频，但提交了音频文件。`, 400);
         continue;
       }
-      if (value === null || typeof value === "string") throw new HttpError(`缺少作答 ${answer.sampleId} 的音频。`, 400);
-      if (value.size === 0 || value.size > maxTurnAudioBytes) throw new HttpError(`作答 ${answer.sampleId} 的音频大小无效。`, 400);
-      if (value.type && !/^audio\/(?:mpeg|mp3)$/i.test(value.type) && value.type !== "application/octet-stream") {
-        throw new HttpError(`作答 ${answer.sampleId} 的音频格式无效。`, 400);
-      }
-      const bytes = Buffer.from(await value.arrayBuffer());
-      if (!isMp3(bytes)) throw new HttpError(`作答 ${answer.sampleId} 不是有效的 MP3 音频。`, 400);
+      const bytes = await readClip(value, answer.sampleId, {
+        maxBytes: SPEAKING_UPLOAD_LIMITS.clipBytes,
+        checkMime: true,
+      });
       audio.set(answer.sampleId, bytes);
       total += bytes.length;
     }
@@ -221,7 +219,7 @@ export async function assessSpeakingPractice(
   return assessSpeakingPracticePayload(parsed, locale, loadAdviceContext);
 }
 
-export async function assessSpeakingPracticePayload(
+async function assessSpeakingPracticePayload(
   body: unknown,
   locale: "zh" | "en",
   loadAdviceContext: string | ((topic: string) => Promise<string>) = "",
@@ -263,11 +261,10 @@ export async function assessSpeakingPracticePayload(
     for (const answer of answers) {
       if (!answer.audio) continue;
       const value = form.get(answer.sampleId);
-      if (value === null || typeof value === "string") throw new HttpError(`缺少作答 ${answer.sampleId} 的音频。`, 400);
-      if (value.size === 0 || value.size > maxTurnAudioBytes) throw new HttpError(`作答 ${answer.sampleId} 的音频大小无效。`, 400);
-      const bytes = Buffer.from(await value.arrayBuffer());
-      if (!isMp3(bytes)) throw new HttpError(`作答 ${answer.sampleId} 不是有效的 MP3 音频。`, 400);
-      audioMap.set(answer.sampleId, bytes);
+      audioMap.set(answer.sampleId, await readClip(value, answer.sampleId, {
+        maxBytes: SPEAKING_UPLOAD_LIMITS.clipBytes,
+        checkMime: false,
+      }));
     }
   }
 
@@ -369,7 +366,7 @@ export async function assessSpeakingMock(req: IncomingMessage, locale: "zh" | "e
   const audio = await manifestAudio(manifest, form);
 
   const requestIdValue = form.get("requestId");
-  const requestId = typeof requestIdValue === "string" && /^[a-f0-9-]{36}$/i.test(requestIdValue)
+  const requestId = typeof requestIdValue === "string" && uuidPattern.test(requestIdValue)
     ? requestIdValue.toLowerCase()
     : randomUUID();
 

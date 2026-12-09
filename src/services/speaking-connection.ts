@@ -4,14 +4,12 @@ import { api } from "./api.js";
 export interface ModelEvent {
   type: string; event_id?: string; item_id?: string; response_id?: string;
   delta?: string; text?: string; stash?: string; transcript?: string;
-  part?: { text?: string; transcript?: string };
   session?: { turn_detection?: { create_response?: boolean } };
   error?: { code?: string; param?: string; message?: string };
   response?: {
     id: string;
     status: string;
     usage?: unknown;
-    output?: Array<{ content?: Array<{ text?: string; transcript?: string }> }>;
     status_details?: { error?: { code?: string; param?: string; message?: string } };
   };
 }
@@ -77,9 +75,6 @@ export class SpeakingConnection {
     peer.ondatachannel = ({ channel }) => this.bind(channel);
     this.bind(peer.createDataChannel("oai-events"));
     peer.onconnectionstatechange = () => this.connectionChanged(peer);
-    peer.oniceconnectionstatechange = () => {
-      if (!this.closed) console.info("[speaking] ice", peer.iceConnectionState);
-    };
     await peer.setLocalDescription(await peer.createOffer());
     await this.gatherIce(peer);
     if (this.closed) return;
@@ -116,7 +111,6 @@ export class SpeakingConnection {
 
   private connectionChanged(peer: RTCPeerConnection) {
     if (this.closed) return;
-    console.info("[speaking] connection", peer.connectionState);
     if (peer.connectionState === "connected") {
       this.connected = true;
       clearTimeout(this.disconnectTimer);
